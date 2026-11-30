@@ -328,6 +328,7 @@ sequelize.sync({ force: false })
       
       setupLiveClassCleanup();
 
+      require('./services/mailTransport').logStatus();
       emailCampaignWorker.start();
       setupEmailScheduler();
       setupQuizScheduledTasks();

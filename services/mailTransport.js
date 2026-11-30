@@ -1,5 +1,6 @@
 const axios = require('axios');
 const nodemailer = require('nodemailer');
+const smtpUsage = require('./smtpUsage');
 
 const BREVO_API_URL = 'https://api.brevo.com/v3';
 const REQUEST_TIMEOUT_MS = 20 * 1000;
@@ -9,16 +10,24 @@ const SMTP_CONNECTION_CODES = ['ETIMEDOUT', 'ECONNECTION', 'ESOCKET', 'ECONNREFU
 
 const brevoKey = () => String(process.env.BREVO_API_KEY || '').trim();
 
+const PROVIDERS = ['smtp', 'brevo'];
+
+const requestedProvider = () =>
+  String(process.env.MAIL_PROVIDER || '').trim().replace(/^["']|["']$/g, '').trim().toLowerCase();
+
 /**
- * Brevo's HTTPS API is used whenever BREVO_API_KEY is set (it works on hosts that block outbound SMTP,
- * such as Render). Otherwise mail goes out over the EMAIL_* SMTP mailbox. MAIL_PROVIDER=smtp|brevo forces one.
+ * MAIL_PROVIDER=smtp|brevo picks how every email is sent; change it on the host and restart, no code
+ * change needed. When it is unset, Brevo's HTTPS API is used if BREVO_API_KEY is set, otherwise the
+ * EMAIL_* SMTP mailbox. (SMTP needs a host that allows outbound ports 465/587.)
  */
 const provider = () => {
-  const forced = String(process.env.MAIL_PROVIDER || '').toLowerCase();
-  if (forced === 'smtp') return 'smtp';
-  if (forced === 'brevo' || brevoKey()) return 'brevo';
-  return 'smtp';
+  const requested = requestedProvider();
+  if (PROVIDERS.includes(requested)) return requested;
+  return brevoKey() ? 'brevo' : 'smtp';
 };
+
+/** Campaign emails per hour allowed by the active provider; null means no app-side limit. */
+const hourlyLimit = () => (provider() === 'smtp' ? smtpUsage.hourlyLimit() : null);
 
 const mailError = (message, code, extra = {}) => Object.assign(new Error(message), { code }, extra);
 
@@ -160,12 +169,29 @@ const getSmtpTransporter = () => {
   return smtpTransporter;
 };
 
+const smtpSenderAddress = () => process.env.SMTP_FROM_ADDRESS || process.env.EMAIL_USER;
+
+/** Mailbox hosts reject a From address the login does not own, so the display name is kept and the address replaced. */
+const toSmtpMessage = (mail) => {
+  const message = { ...mail };
+  const address = smtpSenderAddress();
+  if (address) {
+    const name = parseOne(mail.from)?.name || process.env.EMAIL_FROM_NAME || 'Hallos';
+    message.from = { name, address };
+  }
+  if (!message.replyTo && process.env.EMAIL_REPLY_TO) message.replyTo = process.env.EMAIL_REPLY_TO;
+  return message;
+};
+
 const sendViaSmtp = async (mail) => {
   try {
-    return await getSmtpTransporter().sendMail(mail);
+    const info = await getSmtpTransporter().sendMail(toSmtpMessage(mail));
+    smtpUsage.record(info.accepted?.length || 1);
+    return info;
   } catch (error) {
+    error.provider = 'smtp';
     if (SMTP_CONNECTION_CODES.includes(error.code)) {
-      error.message = `Could not connect to the mail server (${error.code}). Render free instances block outbound SMTP (ports 25, 465, 587); set BREVO_API_KEY to send over HTTPS instead.`;
+      error.message = `Could not connect to the mail server (${error.code}). Check EMAIL_HOST/EMAIL_PORT and that this host allows outbound SMTP, or set MAIL_PROVIDER=brevo.`;
     }
     throw error;
   }
@@ -197,9 +223,31 @@ const describe = () => {
   return {
     provider: active,
     host: active === 'brevo' ? 'api.brevo.com' : process.env.EMAIL_HOST,
-    from: process.env.EMAIL_FROM_ADDRESS || process.env.EMAIL_USER,
+    from: active === 'brevo' ? process.env.EMAIL_FROM_ADDRESS || process.env.EMAIL_USER : smtpSenderAddress(),
     dedicatedProvider: active === 'brevo'
   };
 };
 
-module.exports = { sendMail, verify, describe, provider, parseList, resolveSender };
+/** Boot-time log of the active provider and whether it is reachable. Never throws. */
+const logStatus = async () => {
+  const active = describe();
+  const requested = requestedProvider();
+  if (requested && !PROVIDERS.includes(requested)) {
+    console.warn(`[Mail] MAIL_PROVIDER="${requested}" is not recognised (use "smtp" or "brevo"); using ${active.provider}.`);
+  }
+  const limit = hourlyLimit();
+  const pacing = limit ? `campaigns paced at ${limit}/hour` : 'no hourly limit';
+  console.log(`[Mail] Provider: ${active.provider} (${active.host}), from ${active.from}, ${pacing}`);
+  try {
+    const result = await verify();
+    console.log(`[Mail] ✅ ${active.provider} connection check passed`);
+    const quotas = (result.plan || []).filter((p) => p.creditsType === 'sendLimit');
+    if (quotas.length && quotas.every((p) => p.credits <= 0)) {
+      console.warn('[Mail] ⚠️ Brevo has no send credits left: it accepts emails but does not deliver them.');
+    }
+  } catch (error) {
+    console.error(`[Mail] ❌ ${active.provider} connection check failed: ${error.message}`);
+  }
+};
+
+module.exports = { sendMail, verify, describe, logStatus, provider, hourlyLimit, parseList, resolveSender };

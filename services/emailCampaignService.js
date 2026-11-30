@@ -4,6 +4,7 @@ const EmailCampaignRecipient = require('../models/EmailCampaignRecipient');
 const EmailSuppression = require('../models/EmailSuppression');
 const audienceService = require('./emailAudienceService');
 const { sendCampaignMail } = require('./emailCampaignMailer');
+const mailTransport = require('./mailTransport');
 const { sanitizeCampaignHtml, renderCampaignEmail } = require('../utils/campaignEmail');
 
 const MAX_BODY_BYTES = 200 * 1024;
@@ -29,13 +30,14 @@ const countSentSince = async (since) => {
   return row.n;
 };
 
-/** Sending is not capped; this only reports recent volume. Caps are 0 so older portal builds draw an empty meter. */
+/** Recent campaign volume, plus the hourly limit when the active provider has one (0 = none). There is no daily cap. */
 const getSendCapacity = async (now = new Date()) => {
   const [sentLastHour, sentToday] = await Promise.all([
     countSentSince(new Date(now.getTime() - HOUR_MS)),
     countSentSince(startOfLagosDay(now))
   ]);
-  return { unlimited: true, hourlyCap: 0, dailyCap: 0, sentLastHour, sentToday };
+  const hourlyCap = mailTransport.hourlyLimit() || 0;
+  return { provider: mailTransport.provider(), unlimited: !hourlyCap, hourlyCap, dailyCap: 0, sentLastHour, sentToday };
 };
 
 const cleanPayload = (payload = {}) => {
@@ -291,9 +293,11 @@ const sendCampaign = async (id, userId, { scheduledFor } = {}) => {
     );
   });
 
+  const hourlyCap = mailTransport.hourlyLimit() || 0;
+  const estimatedHours = hourlyCap ? Math.ceil(recipients.length / hourlyCap) : 1;
   return {
     campaign: await getCampaign(id),
-    estimate: { recipients: recipients.length, hourlyCap: 0, dailyCap: 0, estimatedHours: 1, estimatedDays: 1 }
+    estimate: { recipients: recipients.length, hourlyCap, dailyCap: 0, estimatedHours, estimatedDays: Math.ceil(estimatedHours / 24) }
   };
 };
 

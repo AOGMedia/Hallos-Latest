@@ -29,6 +29,9 @@ const sendCampaignMail = async ({ to, subject, html, text, unsubscribeUrl, recip
 
 const verifyTransport = () => mailTransport.verify();
 
-const describeTransport = () => ({ ...mailTransport.describe(), from: settings().fromAddress });
+const describeTransport = () => {
+  const active = mailTransport.describe();
+  return active.provider === 'brevo' ? { ...active, from: settings().fromAddress } : active;
+};
 
 module.exports = { sendCampaignMail, verifyTransport, describeTransport };
