@@ -7,6 +7,12 @@ const sequelize = require('../config/db');
  * Safe to run on every boot: every statement is IF NOT EXISTS.
  */
 const STATEMENTS = [
+  `CREATE TABLE IF NOT EXISTS smtp_send_log (
+    id BIGSERIAL PRIMARY KEY,
+    sent_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    recipients INTEGER NOT NULL DEFAULT 1
+  )`,
+  `CREATE INDEX IF NOT EXISTS smtp_send_log_sent_at ON smtp_send_log (sent_at)`,
   `CREATE TABLE IF NOT EXISTS idempotency_keys (
     key UUID PRIMARY KEY,
     user_id INTEGER NOT NULL REFERENCES "Users"(id) ON UPDATE CASCADE ON DELETE CASCADE,
@@ -57,7 +63,7 @@ const ensureSupportTables = async () => {
     for (const statement of STATEMENTS) {
       await sequelize.query(statement);
     }
-    console.log('✅ Support tables verified (idempotency_keys, audit_logs, live_series_registrations)');
+    console.log('✅ Support tables verified (smtp_send_log, idempotency_keys, audit_logs, live_series_registrations)');
   } catch (error) {
     console.error('❌ Failed to verify support tables:', error.message);
   }

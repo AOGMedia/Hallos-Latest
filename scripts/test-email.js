@@ -1,7 +1,9 @@
 require('dotenv').config();
 const mailTransport = require('../services/mailTransport');
 
+// Usage: node scripts/test-email.js [recipient] [smtp|brevo]
 const recipient = process.argv[2] || 'sakariyauabdullateef993@gmail.com';
+if (process.argv[3]) process.env.MAIL_PROVIDER = process.argv[3];
 
 async function run() {
   const target = mailTransport.describe();

@@ -1,5 +1,6 @@
 jest.mock('axios');
 jest.mock('nodemailer');
+jest.mock('../services/smtpUsage', () => ({ record: jest.fn(), hourlyLimit: () => 480, sentLastHour: jest.fn() }));
 
 const axios = require('axios');
 const nodemailer = require('nodemailer');
@@ -174,10 +175,10 @@ describe('SMTP fallback', () => {
     expect(axios.post).not.toHaveBeenCalled();
   });
 
-  it('explains the Render SMTP block when the connection times out', async () => {
+  it('explains how to recover when the SMTP connection times out', async () => {
     nodemailer.createTransport.mockReturnValue({
       sendMail: jest.fn().mockRejectedValue(Object.assign(new Error('Connection timeout'), { code: 'ETIMEDOUT' }))
     });
-    await expect(load().sendMail({ from: 'a@b.com', to: 'u@x.com', subject: 's', html: 'x' })).rejects.toThrow(/BREVO_API_KEY/);
+    await expect(load().sendMail({ from: 'a@b.com', to: 'u@x.com', subject: 's', html: 'x' })).rejects.toThrow(/MAIL_PROVIDER=brevo/);
   });
 });
