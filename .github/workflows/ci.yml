@@ -1,0 +1,48 @@
+# Checks pull requests and main. It only reads the code and runs tests:
+# it never deploys, and it never touches the real database (DB tests stay off
+# unless RUN_DB_TESTS is set, see tests/helpers/dbTestGuard.js).
+name: CI
+
+# Pull requests, and main after a merge. (Not every branch push too, which would run each PR twice.)
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Backend tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install
+        run: npm ci
+
+      - name: Syntax check (server and every module it loads)
+        run: |
+          for f in $(git ls-files '*.js' | grep -v '^tests/'); do
+            node --check "$f" || exit 1
+          done
+
+      - name: Tests
+        run: npx jest --ci
+        env:
+          NODE_ENV: test
+          # Made-up values so the ZegoCloud tests can build tokens. Not real credentials.
+          ZEGO_APP_ID: "1234567890"
+          ZEGO_SERVER_SECRET: "0123456789abcdef0123456789abcdef"
+          ZEGO_APP_SIGN: "ci-placeholder"
