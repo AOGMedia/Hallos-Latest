@@ -151,6 +151,14 @@ const PERMISSION_GROUPS = [
     ],
   },
   {
+    key: 'socials',
+    label: 'Social links',
+    permissions: [
+      { code: 'socials.view', label: 'See the footer social links' },
+      { code: 'socials.manage', label: 'Change, show, hide and reorder the footer social links' },
+    ],
+  },
+  {
     key: 'investors',
     label: 'Investor relations page',
     permissions: [

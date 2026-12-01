@@ -291,6 +291,11 @@ router.put('/event', userActionLimiter, adminEventController.updateEvent);
 router.get('/event/registrations', adminEventController.listRegistrations);
 router.get('/event/registrations/export', userActionLimiter, adminEventController.exportRegistrations);
 
+// Footer social links on the site.
+const adminSocialLinksController = require('../controllers/adminSocialLinksController');
+router.get('/social-links', adminSocialLinksController.list);
+router.put('/social-links', userActionLimiter, adminSocialLinksController.save);
+
 // Investor relations page (/investor-relations): profiles.
 const adminInvestorController = require('../controllers/adminInvestorController');
 router.get('/investor-relations', adminInvestorController.list);

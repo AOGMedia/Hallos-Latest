@@ -18,6 +18,8 @@ const ADMIN_ROUTE_PERMISSIONS = [
   ['GET', /^\/event\/?$/, 'events.view'],
   ['PUT', /^\/event\/?$/, 'events.manage'],
   ['GET', /^\/event\/registrations(\/export)?\/?$/, 'events.view'],
+  ['GET', /^\/social-links\/?$/, 'socials.view'],
+  ['PUT', /^\/social-links\/?$/, 'socials.manage'],
   ['GET', /^\/investor-relations\/?$/, 'investors.view'],
   ['POST', /^\/investor-relations\/?$/, 'investors.manage'],
   ['POST', /^\/investor-relations\/photos\/?$/, 'investors.manage'],

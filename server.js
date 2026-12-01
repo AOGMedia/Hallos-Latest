@@ -63,6 +63,7 @@ const { ensureStaffAlerts } = require('./utils/ensureStaffAlerts');
 const { ensureFeaturedEvent } = require('./utils/ensureFeaturedEvent');
 const { ensureInvestorRelations } = require('./utils/ensureInvestorRelations');
 const { ensureStaffLogins } = require('./utils/ensureStaffLogins');
+const { ensureSocialLinks } = require('./utils/ensureSocialLinks');
 const { ensureRecordingPreferences } = require('./utils/ensureRecordingPreferences');
 const { ensureClassFeedback } = require('./utils/ensureClassFeedback');
 const { ensureVideoDrafts } = require('./utils/ensureVideoDrafts');
@@ -225,6 +226,7 @@ app.use('/api/admin/search', require('./routes/adminSearchRoutes'));
 app.use('/api/campaigns', campaignRoutes);
 app.use('/api/events', require('./routes/eventRoutes'));
 app.use('/api/investor-relations', require('./routes/investorRelationsRoutes'));
+app.use('/api/site', require('./routes/siteRoutes'));
 app.use('/api/blog', blogRoutes);
 app.use('/api/staff', staffRoutes);
 app.use('/api/reports', require('./routes/reportRoutes'));
@@ -293,6 +295,8 @@ sequelize.sync({ force: false })
   .then(() => ensureInvestorRelations())
   // Same: without it staff roles work as before, just without created staff logins.
   .then(() => ensureStaffLogins())
+  // Same: without it the site footer keeps its built-in social links.
+  .then(() => ensureSocialLinks())
   // Same: without it GetStream recordings use the standard settings, as before.
   .then(() => ensureRecordingPreferences())
   // Same: without it the class feedback form says to try again later.
