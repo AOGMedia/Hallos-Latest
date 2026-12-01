@@ -46,3 +46,50 @@ jobs:
           ZEGO_APP_ID: "1234567890"
           ZEGO_SERVER_SECRET: "0123456789abcdef0123456789abcdef"
           ZEGO_APP_SIGN: "ci-placeholder"
+
+  # The real server against a brand-new, empty PostgreSQL that exists only on
+  # this CI machine for this run (see tests/integration/README.md). No secrets,
+  # no outside services, and the tests refuse any database that isn't local.
+  integration:
+    name: Integration tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install
+        run: npm ci
+
+      - name: Start a throwaway PostgreSQL (with SSL, as the server requires)
+        run: |
+          sudo systemctl start postgresql.service
+          sudo -u postgres psql -c "ALTER USER postgres PASSWORD 'postgres';"
+          if [ "$(sudo -u postgres psql -tAc 'SHOW ssl')" != "on" ]; then
+            dir=$(sudo -u postgres psql -tAc 'SHOW data_directory')
+            sudo openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj "/CN=localhost" \
+              -keyout "$dir/server.key" -out "$dir/server.crt"
+            sudo chown postgres:postgres "$dir/server.key" "$dir/server.crt"
+            sudo chmod 600 "$dir/server.key"
+            sudo -u postgres psql -c "ALTER SYSTEM SET ssl = on;"
+            sudo systemctl restart postgresql.service
+          fi
+          sudo -u postgres createdb hallos_test
+          PGPASSWORD=postgres psql "host=127.0.0.1 dbname=hallos_test user=postgres sslmode=require" -tAc "SELECT 'ssl ok'"
+
+      - name: Integration tests
+        run: npm run test:integration -- --ci
+        env:
+          INTEGRATION_DB_HOST: 127.0.0.1
+          INTEGRATION_DB_PORT: "5432"
+          INTEGRATION_DB_USER: postgres
+          INTEGRATION_DB_PASSWORD: postgres
+          INTEGRATION_DB_NAME: hallos_test
+
+      - name: Test server log (on failure)
+        if: failure()
+        run: tail -n 200 "${RUNNER_TEMP:-/tmp}/hallos-integration-server.log" 2>/dev/null || tail -n 200 /tmp/hallos-integration-server.log || true

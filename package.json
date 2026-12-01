@@ -7,11 +7,16 @@
     "dev": "nodemon server.js",
     "start": "node server.js",
     "test": "jest",
-    "test:watch": "jest --watch"
+    "test:watch": "jest --watch",
+    "test:integration": "jest -c jest.integration.config.js --runInBand"
   },
   "jest": {
     "testEnvironment": "node",
     "testTimeout": 30000,
+    "testPathIgnorePatterns": [
+      "/node_modules/",
+      "/tests/integration/"
+    ],
     "setupFilesAfterEnv": [
       "<rootDir>/tests/setup.js"
     ]

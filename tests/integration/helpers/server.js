@@ -1,0 +1,114 @@
+/**
+ * Starts the real backend (server.js) for the integration tests, against the
+ * throwaway test database, with every outside service switched off:
+ *
+ *  - no real email (mail goes to a closed local port and simply fails),
+ *  - no payment gateways (placeholder keys; nothing is charged or refunded),
+ *  - no object storage, video or chat services,
+ *  - no Redis (the server already copes without it).
+ *
+ * Settings come from .env.example (placeholders only). If a developer has a
+ * real .env, every key in it is blanked for the test server, because the
+ * server's own dotenv never overrides a value that's already set.
+ */
+const { spawn } = require('child_process');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { config, assertSafeDatabase } = require('./config');
+
+const ROOT = path.resolve(__dirname, '..', '..', '..');
+const LOG_FILE = path.join(os.tmpdir(), 'hallos-integration-server.log');
+
+const readEnvFile = (file) => {
+  const values = {};
+  if (!fs.existsSync(file)) return values;
+  for (const line of fs.readFileSync(file, 'utf8').split(/\r?\n/)) {
+    const m = line.match(/^\s*([A-Z0-9_]+)\s*=(.*)$/);
+    if (m) values[m[1]] = m[2].trim();
+  }
+  return values;
+};
+
+function serverEnv() {
+  const env = { ...readEnvFile(path.join(ROOT, '.env.example')) };
+  // Blank anything from a real .env that we don't set ourselves.
+  for (const key of Object.keys(readEnvFile(path.join(ROOT, '.env')))) {
+    if (!(key in env)) env[key] = '';
+  }
+  // Never talk to real outside services.
+  for (const key of Object.keys(env)) {
+    if (/^(BREVO_|STREAM_|R2_|AWS_|S3_|CLOUDINARY_|ZEGO_|SENTRY_)/.test(key)) env[key] = '';
+  }
+  return {
+    PATH: process.env.PATH,
+    SystemRoot: process.env.SystemRoot,
+    ...env,
+    NODE_ENV: 'test',
+    PORT: String(config.port),
+    DB_HOST: config.db.host,
+    DB_PORT: String(config.db.port),
+    DB_USER: config.db.user,
+    DB_PASS: config.db.password,
+    DB_NAME: config.db.name,
+    JWT_SECRET_KEY: config.jwtSecret,
+    SESSION_SECRET: 'integration-session',
+    // Mail goes nowhere: a closed local port.
+    MAIL_PROVIDER: 'smtp',
+    EMAIL_HOST: '127.0.0.1',
+    EMAIL_PORT: '1',
+    EMAIL_USER: 'tests@hallos.test',
+    EMAIL_PASS: 'x',
+    EMAIL_FROM_ADDRESS: 'tests@hallos.test',
+    EMAIL_CAMPAIGN_WORKER: 'off',
+    NOTIFICATIONS_ENABLED: 'false',
+    REDIS_HOST: '127.0.0.1',
+    REDIS_PORT: '1',
+    // Placeholder gateway keys: nothing can reach Paystack or Stripe with these.
+    PAYSTACK_SECRET_KEY: 'sk_test_integration_placeholder',
+    STRIPE_SECRET_KEY: 'sk_test_integration_placeholder',
+    MUX_TOKEN_ID: 'placeholder',
+    MUX_TOKEN_SECRET: 'placeholder',
+    ADMIN_APP_URL: 'http://localhost:3101',
+    CLIENT_URL: 'http://localhost:8080',
+    REVALIDATE_SECRET: '',
+  };
+}
+
+let child = null;
+
+async function startServer({ timeoutMs = 240000 } = {}) {
+  assertSafeDatabase();
+  const log = fs.createWriteStream(LOG_FILE, { flags: 'w' });
+  child = spawn(process.execPath, ['server.js'], { cwd: ROOT, env: serverEnv(), stdio: ['ignore', 'pipe', 'pipe'] });
+  child.stdout.pipe(log);
+  child.stderr.pipe(log);
+  let exited = null;
+  child.on('exit', (code) => (exited = code));
+
+  const started = Date.now();
+  while (Date.now() - started < timeoutMs) {
+    if (exited !== null) throw new Error(`[integration] The server stopped while starting (exit ${exited}). See ${LOG_FILE}`);
+    try {
+      // server.js opens its port only after every boot step (table setup) has run.
+      const res = await fetch(`${config.baseUrl}/api/courses/departments`);
+      if (res.status) return;
+    } catch {
+      // not up yet
+    }
+    await new Promise((r) => setTimeout(r, 1000));
+  }
+  throw new Error(`[integration] The server didn't start within ${timeoutMs / 1000}s. See ${LOG_FILE}`);
+}
+
+async function stopServer() {
+  if (!child) return;
+  const done = new Promise((r) => child.once('exit', r));
+  child.kill();
+  await Promise.race([done, new Promise((r) => setTimeout(r, 5000))]);
+  child = null;
+}
+
+const serverLog = () => (fs.existsSync(LOG_FILE) ? fs.readFileSync(LOG_FILE, 'utf8') : '');
+
+module.exports = { startServer, stopServer, serverLog, LOG_FILE };
