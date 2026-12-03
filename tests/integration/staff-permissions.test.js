@@ -99,6 +99,10 @@ const SUPER_ADMIN_ONLY = [
   ['GET', '/api/staff/members'],
   ['POST', '/api/staff/logins'],
   ['POST', `/api/staff/members/${ID}/password`],
+  ['GET', '/api/webhooks/security/stats'],
+  ['POST', '/api/webhooks/security/block-ip'],
+  ['POST', '/api/webhooks/security/unblock-ip'],
+  ['GET', '/event/registrations'],
 ];
 
 const label = (c) => `${c.method} ${c.url}`;
@@ -195,6 +199,19 @@ test('staff holding every permission still cannot reach super-admin-only routes'
   const wrong = [];
   for (const [method, url] of SUPER_ADMIN_ONLY) {
     const res = await api(method, url, { token: everything.token, body: method === 'GET' ? undefined : {} });
+    if (res.status !== 403) wrong.push(`${method} ${url} -> ${res.status}`);
+  }
+  expect(wrong).toEqual([]);
+});
+
+test('nobody signed in can read the old summit registrations', async () => {
+  expect((await api('GET', '/event/registrations')).status).toBe(401);
+});
+
+test('ordinary users cannot touch webhook security or read registrations', async () => {
+  const wrong = [];
+  for (const [method, url] of SUPER_ADMIN_ONLY.filter(([, u]) => /^\/(api\/webhooks|event)\//.test(u))) {
+    const res = await api(method, url, { token: viewer.token, body: method === 'GET' ? undefined : { ip: '203.0.113.9' } });
     if (res.status !== 403) wrong.push(`${method} ${url} -> ${res.status}`);
   }
   expect(wrong).toEqual([]);

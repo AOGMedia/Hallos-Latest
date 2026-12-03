@@ -25,8 +25,21 @@ const config = {
   port: Number(process.env.INTEGRATION_PORT || 18080),
   // Signs test tokens; the test server uses the same value. Not a real secret.
   jwtSecret: 'integration-test-secret-not-real',
+  // The local fake Paystack and Stripe (helpers/fakeGateways.js).
+  fakeGatewayPort: Number(process.env.INTEGRATION_FAKE_GATEWAY_PORT || 18091),
+  // Made-up gateway keys. They only ever reach the fake gateways.
+  keys: {
+    paystackLive: 'sk_live_integration_fake',
+    paystackTest: 'sk_test_integration_fake',
+    paystackWebhook: 'paystack_webhook_integration_fake',
+    stripeLive: 'sk_live_integration_fake',
+    stripeTest: 'sk_test_integration_fake',
+    stripeWebhookLive: 'whsec_live_integration_fake',
+    stripeWebhookTest: 'whsec_test_integration_fake',
+  },
 };
 config.baseUrl = `http://127.0.0.1:${config.port}`;
+config.fakeGatewayUrl = `http://127.0.0.1:${config.fakeGatewayPort}`;
 
 function assertSafeDatabase() {
   const { host, name } = config.db;

@@ -4,10 +4,19 @@ if (!process.env.STRIPE_SECRET_KEY) {
   console.error("FATAL: STRIPE_SECRET_KEY is missing from .env");
 }
 
-const liveClient = new Stripe(process.env.STRIPE_SECRET_KEY);
+// The integration tests point this at a local fake Stripe. Only honoured when
+// NODE_ENV is "test", so a stray setting can never redirect real payments.
+const testApi = process.env.NODE_ENV === 'test' && process.env.STRIPE_API_BASE_FOR_TESTS
+  ? new URL(process.env.STRIPE_API_BASE_FOR_TESTS)
+  : null;
+const options = testApi
+  ? { host: testApi.hostname, port: testApi.port, protocol: testApi.protocol.replace(':', ''), maxNetworkRetries: 0 }
+  : undefined;
+
+const liveClient = new Stripe(process.env.STRIPE_SECRET_KEY, options);
 let testClient = null;
 const getTestClient = () => {
-  if (!testClient && process.env.STRIPE_TEST_SECRET_KEY) testClient = new Stripe(process.env.STRIPE_TEST_SECRET_KEY);
+  if (!testClient && process.env.STRIPE_TEST_SECRET_KEY) testClient = new Stripe(process.env.STRIPE_TEST_SECRET_KEY, options);
   return testClient;
 };
 

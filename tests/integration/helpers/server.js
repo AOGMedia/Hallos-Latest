@@ -38,7 +38,7 @@ function serverEnv() {
   }
   // Never talk to real outside services.
   for (const key of Object.keys(env)) {
-    if (/^(BREVO_|STREAM_|R2_|AWS_|S3_|CLOUDINARY_|ZEGO_|SENTRY_)/.test(key)) env[key] = '';
+    if (/^(BREVO_|STREAM_|R2_|AWS_|S3_|CLOUDINARY_|ZEGO_|SENTRY_|PAYSTACK_|STRIPE_|FLUTTERWAVE_)/.test(key)) env[key] = '';
   }
   return {
     PATH: process.env.PATH,
@@ -64,9 +64,18 @@ function serverEnv() {
     NOTIFICATIONS_ENABLED: 'false',
     REDIS_HOST: '127.0.0.1',
     REDIS_PORT: '1',
-    // Placeholder gateway keys: nothing can reach Paystack or Stripe with these.
-    PAYSTACK_SECRET_KEY: 'sk_test_integration_placeholder',
-    STRIPE_SECRET_KEY: 'sk_test_integration_placeholder',
+    // Payments go to the local fake gateways (helpers/fakeGateways.js), never to
+    // Paystack or Stripe: config/paystack.js and config/stripe.js honour these
+    // addresses only when NODE_ENV is "test". The keys are made up.
+    PAYSTACK_API_BASE_FOR_TESTS: config.fakeGatewayUrl,
+    STRIPE_API_BASE_FOR_TESTS: config.fakeGatewayUrl,
+    PAYSTACK_SECRET_KEY: config.keys.paystackLive,
+    PAYSTACK_TEST_SECRET_KEY: config.keys.paystackTest,
+    PAYSTACK_WEBHOOK_SECRET: config.keys.paystackWebhook,
+    STRIPE_SECRET_KEY: config.keys.stripeLive,
+    STRIPE_TEST_SECRET_KEY: config.keys.stripeTest,
+    STRIPE_WEBHOOK_SECRET: config.keys.stripeWebhookLive,
+    STRIPE_TEST_WEBHOOK_SECRET: config.keys.stripeWebhookTest,
     MUX_TOKEN_ID: 'placeholder',
     MUX_TOKEN_SECRET: 'placeholder',
     ADMIN_APP_URL: 'http://localhost:3101',

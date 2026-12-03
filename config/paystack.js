@@ -4,8 +4,12 @@ if (!process.env.PAYSTACK_SECRET_KEY) {
   console.error("FATAL: PAYSTACK_SECRET_KEY is missing from .env");
 }
 
+// The integration tests point this at a local fake Paystack. Only honoured when
+// NODE_ENV is "test", so a stray setting can never redirect real payments.
+const testBaseUrl = process.env.NODE_ENV === 'test' ? process.env.PAYSTACK_API_BASE_FOR_TESTS : '';
+
 const paystackClient = axios.create({
-  baseURL: 'https://api.paystack.co',
+  baseURL: testBaseUrl || 'https://api.paystack.co',
   headers: {
     Authorization: `Bearer ${process.env.PAYSTACK_SECRET_KEY}`,
     'Content-Type': 'application/json'

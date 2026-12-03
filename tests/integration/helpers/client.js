@@ -83,4 +83,39 @@ async function makeStaff(permissions, { firstname = 'Staff' } = {}) {
   return person;
 }
 
-module.exports = { RUN, PASSWORD, query, closeDb, api, tokenFor, makeUser, getSuperAdmin, makeStaff };
+/** A paid, ready video owned by `creator`. */
+async function makeVideo(creator, { price = 5000, currency = 'NGN' } = {}) {
+  counter += 1;
+  const { rows } = await query(
+    `INSERT INTO videos (id, user_id, title, price, currency, status, privacy, views_count, created_at, updated_at)
+     VALUES (gen_random_uuid(), $1, $2, $3, $4, 'ready', 'public', 0, NOW(), NOW()) RETURNING id::text AS id`,
+    [creator.id, `Integration video ${counter} ${RUN}`, price, currency]
+  );
+  return { id: rows[0].id, price, currency };
+}
+
+/** Available wallet balance in naira/dollars (0 if the wallet doesn't exist yet). */
+async function balance(userId, currency) {
+  const { rows } = await query('SELECT balance_available FROM wallet_accounts WHERE user_id = $1 AND currency = $2', [userId, currency]);
+  return rows.length ? Number(rows[0].balance_available) / 100 : 0;
+}
+
+/** Ledger rows for a user's wallet, oldest first (amounts in naira/dollars). */
+async function ledger(userId, currency) {
+  const { rows } = await query(
+    `SELECT ft.transaction_type AS type, ft.amount, ft.reference, ft.status
+       FROM financial_transactions ft JOIN wallet_accounts wa ON wa.id = ft.wallet_id
+      WHERE wa.user_id = $1 AND wa.currency = $2 ORDER BY ft.created_at`,
+    [userId, currency]
+  );
+  return rows.map((r) => ({ ...r, amount: Number(r.amount) / 100 }));
+}
+
+/** Can this buyer watch this video now? */
+async function hasAccess(buyer, video) {
+  const res = await api('GET', `/api/payments/check-access?contentType=video&contentId=${video.id}`, { token: buyer.token });
+  if (res.status !== 200) throw new Error(`check-access answered ${res.status}: ${res.text}`);
+  return res.body.hasAccess === true;
+}
+
+module.exports = { RUN, PASSWORD, query, closeDb, api, tokenFor, makeUser, getSuperAdmin, makeStaff, makeVideo, balance, ledger, hasAccess };
