@@ -67,6 +67,7 @@ const { ensureSocialLinks } = require('./utils/ensureSocialLinks');
 const { ensureRecordingPreferences } = require('./utils/ensureRecordingPreferences');
 const { ensureClassFeedback } = require('./utils/ensureClassFeedback');
 const { ensureVideoDrafts } = require('./utils/ensureVideoDrafts');
+const liveQuiz = require('./modules/liveQuiz');
 const staffActionLogger = require('./middleware/staffActionLogger');
 const LiveClassCleanupService = require('./services/liveClassCleanupService');
 const emailSchedulerService = require('./services/emailSchedulerService');
@@ -236,6 +237,8 @@ app.use('/api/staff-alerts', require('./routes/staffAlertRoutes'));
 app.use('/api/notifications', require('./routes/notificationRoutes'));
 // Feedback after live classes and series sessions (personal signed links).
 app.use('/api/class-feedback', require('./routes/classFeedbackRoutes'));
+// Quiz live classes: a self-contained module (modules/liveQuiz/README.md).
+app.use('/api/live-quiz', liveQuiz.router);
 app.use('/uploads', express.static('uploads'));
 
 app.use('/videos', videoRoutes);
@@ -303,6 +306,8 @@ sequelize.sync({ force: false })
   .then(() => ensureClassFeedback())
   // Same: without it video uploads use the classic "upload when you publish" flow.
   .then(() => ensureVideoDrafts())
+  // Same: without it quiz classes say they're unavailable; nothing else changes.
+  .then(() => liveQuiz.ensure())
   .then(() => {
     const server = app.listen(PORT, () => {
       console.log(`Server running on http://localhost:${PORT}`);

@@ -19,6 +19,7 @@ const STAFF_PATHS = [
   /^\/api\/ugc\/admin\//,
   /^\/api\/feedback\/admin\//,
   /^\/api\/notifications\/digest\//,
+  /^\/api\/live-quiz\/admin\//,
 ];
 
 /** POSTs that only read or check something; not worth logging. */
@@ -28,6 +29,7 @@ const READ_ONLY = [
   /\/fraud-detection\/analyze\/?$/,
   /\/withdrawal-limits\/check-limits\/?$/,
   /\/email-portal\/audience\/(preview|users)\/?$/,
+  /\/live-quiz\/admin\/questions\/import\/preview\/?$/,
 ];
 
 const SECRET_KEY = /pass(word)?|token|secret|api_?key|otp|pin|cvv|card|account_?number|authorization/i;

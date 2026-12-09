@@ -119,6 +119,14 @@ const PERMISSION_GROUPS = [
     ],
   },
   {
+    key: 'livequiz',
+    label: 'Quiz classes',
+    permissions: [
+      { code: 'livequiz.view', label: 'See the quiz class question pool' },
+      { code: 'livequiz.pool', label: 'Add, edit, import and switch off pool questions, and manage their categories' },
+    ],
+  },
+  {
     key: 'blog',
     label: 'Blog',
     permissions: [
