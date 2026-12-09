@@ -24,10 +24,23 @@ const STATEMENTS = [
   'CREATE INDEX IF NOT EXISTS platform_setting_changes_created ON platform_setting_changes (created_at DESC)',
 ];
 
+/** Text settings (e.g. a currency's name). Added later; only new columns, nothing existing changes. */
+const TEXT_COLUMNS = [
+  'ALTER TABLE platform_settings ADD COLUMN IF NOT EXISTS text_value TEXT',
+  'ALTER TABLE platform_setting_changes ADD COLUMN IF NOT EXISTS from_text TEXT',
+  'ALTER TABLE platform_setting_changes ADD COLUMN IF NOT EXISTS to_text TEXT',
+];
+
 async function ensurePlatformSettings() {
   try {
     for (const statement of STATEMENTS) {
       await sequelize.query(statement);
+    }
+    try {
+      for (const statement of TEXT_COLUMNS) await sequelize.query(statement);
+    } catch (error) {
+      // Number settings carry on as before; only saving a text setting is refused.
+      console.error('⚠️ Text settings unavailable (columns not added):', error.message);
     }
     await require('../services/platformSettingsService').start();
     console.log('✅ Platform settings ready');

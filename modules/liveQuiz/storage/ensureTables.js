@@ -1,0 +1,194 @@
+const sequelize = require('../../../config/db');
+
+/**
+ * Creates the quiz module's own tables on boot, like the other ensure* steps:
+ * only CREATE ... IF NOT EXISTS, safe to run again, never throws. Nothing
+ * outside the module is touched. If it can't run, quiz classes report
+ * themselves unavailable and the rest of Hallos carries on as normal.
+ *
+ * The question pool is separate from the 1v1 quiz bank (quiz_questions) on
+ * purpose: hosts see these answers when they pick questions, and the 1v1 bank
+ * must stay secret because people stake points on it.
+ */
+const STATEMENTS = [
+  // Taxonomy: category → subject → topic. Names are unique (ignoring case) within their parent.
+  `CREATE TABLE IF NOT EXISTS live_quiz_categories (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    name VARCHAR(80) NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+  )`,
+  'CREATE UNIQUE INDEX IF NOT EXISTS live_quiz_categories_name ON live_quiz_categories (lower(name))',
+  `CREATE TABLE IF NOT EXISTS live_quiz_subjects (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    category_id UUID NOT NULL REFERENCES live_quiz_categories(id) ON DELETE CASCADE,
+    name VARCHAR(80) NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+  )`,
+  'CREATE UNIQUE INDEX IF NOT EXISTS live_quiz_subjects_name ON live_quiz_subjects (category_id, lower(name))',
+  `CREATE TABLE IF NOT EXISTS live_quiz_topics (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    subject_id UUID NOT NULL REFERENCES live_quiz_subjects(id) ON DELETE CASCADE,
+    name VARCHAR(80) NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+  )`,
+  'CREATE UNIQUE INDEX IF NOT EXISTS live_quiz_topics_name ON live_quiz_topics (subject_id, lower(name))',
+
+  // The pool. Questions are never deleted (quizzes copy them), only switched off.
+  // A question's taxonomy can't be deleted while it is in use (no cascade here).
+  `CREATE TABLE IF NOT EXISTS live_quiz_pool_questions (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    text TEXT NOT NULL,
+    text_key TEXT NOT NULL,
+    options JSONB NOT NULL,
+    correct_index SMALLINT NOT NULL CHECK (correct_index BETWEEN 0 AND 4),
+    difficulty VARCHAR(10) NOT NULL CHECK (difficulty IN ('easy', 'medium', 'hard')),
+    category_id UUID NOT NULL REFERENCES live_quiz_categories(id),
+    subject_id UUID REFERENCES live_quiz_subjects(id),
+    topic_id UUID REFERENCES live_quiz_topics(id),
+    active BOOLEAN NOT NULL DEFAULT true,
+    usage_count INTEGER NOT NULL DEFAULT 0,
+    created_by INTEGER,
+    updated_by INTEGER,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+  )`,
+  // The same question can't be added twice (text compared ignoring case and spacing).
+  'CREATE UNIQUE INDEX IF NOT EXISTS live_quiz_pool_questions_text ON live_quiz_pool_questions (md5(text_key))',
+  'CREATE INDEX IF NOT EXISTS live_quiz_pool_questions_filter ON live_quiz_pool_questions (category_id, subject_id, topic_id, difficulty)',
+  'CREATE INDEX IF NOT EXISTS live_quiz_pool_questions_recent ON live_quiz_pool_questions (active, created_at DESC)',
+
+  // ---------- Quiz classes (step 2: building, review, reward holds) ----------
+  // A show is what the host builds (title, look, teams, currency). Each run of
+  // it is an episode (date, questions, rewards, status). A one-off quiz is a
+  // show with one episode; repeating shows add more later.
+  `CREATE TABLE IF NOT EXISTS live_quiz_shows (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    host_id INTEGER NOT NULL,
+    title VARCHAR(120) NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    cover_url TEXT,
+    kind VARCHAR(12) NOT NULL DEFAULT 'standard' CHECK (kind IN ('standard', 'competition')),
+    schedule VARCHAR(8) NOT NULL DEFAULT 'one_off' CHECK (schedule IN ('one_off', 'series')),
+    currency VARCHAR(3) NOT NULL DEFAULT 'NGN' CHECK (currency IN ('NGN', 'USD')),
+    sponsor_name VARCHAR(80),
+    sponsor_logo_url TEXT,
+    sponsor_url TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+  )`,
+  'CREATE INDEX IF NOT EXISTS live_quiz_shows_host ON live_quiz_shows (host_id)',
+  `CREATE TABLE IF NOT EXISTS live_quiz_teams (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    show_id UUID NOT NULL REFERENCES live_quiz_shows(id) ON DELETE CASCADE,
+    position SMALLINT NOT NULL,
+    name VARCHAR(60) NOT NULL,
+    badge VARCHAR(8) NOT NULL,
+    colour VARCHAR(16) NOT NULL,
+    join_token VARCHAR(32) NOT NULL,
+    cap INTEGER,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+  )`,
+  'CREATE UNIQUE INDEX IF NOT EXISTS live_quiz_teams_name ON live_quiz_teams (show_id, lower(name))',
+  'CREATE UNIQUE INDEX IF NOT EXISTS live_quiz_teams_token ON live_quiz_teams (join_token)',
+  `CREATE TABLE IF NOT EXISTS live_quiz_episodes (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    show_id UUID NOT NULL REFERENCES live_quiz_shows(id) ON DELETE CASCADE,
+    number INTEGER NOT NULL DEFAULT 1,
+    status VARCHAR(20) NOT NULL DEFAULT 'draft' CHECK (status IN
+      ('draft', 'in_review', 'changes_requested', 'rejected', 'awaiting_funds', 'open', 'live', 'ended', 'cancelled')),
+    starts_at TIMESTAMPTZ,
+    duration_minutes INTEGER NOT NULL DEFAULT 60,
+    max_contestants INTEGER NOT NULL DEFAULT 100,
+    price_points NUMERIC(12, 2) NOT NULL DEFAULT 0,
+    points_easy INTEGER NOT NULL DEFAULT 10,
+    points_medium INTEGER NOT NULL DEFAULT 20,
+    points_hard INTEGER NOT NULL DEFAULT 30,
+    answer_seconds INTEGER NOT NULL DEFAULT 10,
+    turn_mode BOOLEAN NOT NULL DEFAULT false,
+    version INTEGER NOT NULL DEFAULT 1,
+    review_reason TEXT,
+    review_notes JSONB NOT NULL DEFAULT '[]',
+    submitted_at TIMESTAMPTZ,
+    reviewed_at TIMESTAMPTZ,
+    reviewed_by INTEGER,
+    cancelled_at TIMESTAMPTZ,
+    cancel_reason TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+  )`,
+  'CREATE INDEX IF NOT EXISTS live_quiz_episodes_show ON live_quiz_episodes (show_id, number)',
+  'CREATE INDEX IF NOT EXISTS live_quiz_episodes_status ON live_quiz_episodes (status, starts_at)',
+  // The quiz's own copy of each question: editing the pool never changes a quiz.
+  `CREATE TABLE IF NOT EXISTS live_quiz_episode_questions (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    episode_id UUID NOT NULL REFERENCES live_quiz_episodes(id) ON DELETE CASCADE,
+    position INTEGER NOT NULL,
+    source VARCHAR(4) NOT NULL CHECK (source IN ('host', 'pool')),
+    pool_question_id UUID,
+    text TEXT NOT NULL,
+    options JSONB NOT NULL,
+    correct_index SMALLINT NOT NULL CHECK (correct_index BETWEEN 0 AND 4),
+    difficulty VARCHAR(10) NOT NULL CHECK (difficulty IN ('easy', 'medium', 'hard')),
+    category_id UUID,
+    subject_id UUID,
+    topic_id UUID,
+    seconds INTEGER NOT NULL
+  )`,
+  'CREATE INDEX IF NOT EXISTS live_quiz_episode_questions_order ON live_quiz_episode_questions (episode_id, position)',
+  // Prizes in points: one row per position (1st, 2nd…), plus optional per-correct bonus and team pool.
+  `CREATE TABLE IF NOT EXISTS live_quiz_rewards (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    episode_id UUID NOT NULL REFERENCES live_quiz_episodes(id) ON DELETE CASCADE,
+    kind VARCHAR(12) NOT NULL CHECK (kind IN ('position', 'per_correct', 'team_pool')),
+    position INTEGER NOT NULL DEFAULT 0,
+    points NUMERIC(12, 2) NOT NULL CHECK (points > 0)
+  )`,
+  'CREATE UNIQUE INDEX IF NOT EXISTS live_quiz_rewards_unique ON live_quiz_rewards (episode_id, kind, position)',
+  // Money held for an episode, in the show's currency (minor units). Each
+  // movement also has its own row in the wallet ledger (financial_transactions).
+  `CREATE TABLE IF NOT EXISTS live_quiz_escrow (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    episode_id UUID NOT NULL REFERENCES live_quiz_episodes(id),
+    user_id INTEGER NOT NULL,
+    kind VARCHAR(16) NOT NULL CHECK (kind IN ('reward_hold')),
+    amount_minor BIGINT NOT NULL CHECK (amount_minor > 0),
+    currency VARCHAR(3) NOT NULL,
+    points NUMERIC(12, 2) NOT NULL,
+    minor_per_point BIGINT NOT NULL,
+    status VARCHAR(10) NOT NULL DEFAULT 'held' CHECK (status IN ('held', 'released', 'paid')),
+    hold_reference VARCHAR(80) NOT NULL,
+    release_reference VARCHAR(80),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    settled_at TIMESTAMPTZ
+  )`,
+  'CREATE INDEX IF NOT EXISTS live_quiz_escrow_episode ON live_quiz_escrow (episode_id, status)',
+  // At most one live hold per episode, so a retried approval can never hold twice.
+  "CREATE UNIQUE INDEX IF NOT EXISTS live_quiz_escrow_one_hold ON live_quiz_escrow (episode_id) WHERE kind = 'reward_hold' AND status = 'held'",
+  // What happened to an episode and who did it, for the host and staff.
+  `CREATE TABLE IF NOT EXISTS live_quiz_activity (
+    id BIGSERIAL PRIMARY KEY,
+    episode_id UUID NOT NULL REFERENCES live_quiz_episodes(id) ON DELETE CASCADE,
+    actor_id INTEGER,
+    action VARCHAR(40) NOT NULL,
+    details JSONB NOT NULL DEFAULT '{}',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+  )`,
+  'CREATE INDEX IF NOT EXISTS live_quiz_activity_episode ON live_quiz_activity (episode_id, created_at)',
+];
+
+let ready = false;
+
+async function ensureTables() {
+  try {
+    for (const statement of STATEMENTS) await sequelize.query(statement);
+    ready = true;
+    console.log('✅ Quiz classes ready');
+  } catch (error) {
+    console.error('⚠️ Quiz classes setup failed; they stay unavailable, everything else is unaffected:', error.message);
+  }
+}
+
+module.exports = { ensureTables, isReady: () => ready };

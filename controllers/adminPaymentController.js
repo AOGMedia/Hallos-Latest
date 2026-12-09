@@ -74,9 +74,14 @@ const handleSettings = (action) => async (req, res) => {
     return res.status(500).json({ success: false, message: 'Something went wrong. Please try again.' });
   }
 };
-exports.listSettings = handleSettings(() => settings.list());
-exports.updateSetting = handleSettings((req) => settings.set({ key: req.params.key, value: req.body.value, note: req.body.note, actor: req.user }));
-exports.resetSetting = handleSettings((req) => settings.reset({ key: req.params.key, actor: req.user }));
+// ?types=all: the admin app understands number, text and switch settings too.
+// Without it (an older admin app) only money and percent settings are listed.
+const allTypes = (req) => req.query.types === 'all';
+exports.listSettings = handleSettings((req) => settings.list({ allTypes: allTypes(req) }));
+exports.updateSetting = handleSettings((req) =>
+  settings.set({ key: req.params.key, value: req.body.value, note: req.body.note, actor: req.user, allTypes: allTypes(req) })
+);
+exports.resetSetting = handleSettings((req) => settings.reset({ key: req.params.key, actor: req.user, allTypes: allTypes(req) }));
 
 // In-app announcements (notifications.view / notifications.manage).
 const announcements = require('../services/announcementService');

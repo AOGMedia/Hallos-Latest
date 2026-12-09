@@ -80,6 +80,23 @@ const DIRECT = [
   ['GET', '/api/ugc/admin/requests', 'agency.view'],
   ['GET', '/api/ugc/admin/stats', 'agency.view'],
   ['PATCH', `/api/ugc/admin/requests/${ID}`, 'agency.manage'],
+  ['GET', '/api/live-quiz/admin/taxonomy', 'livequiz.view'],
+  ['POST', '/api/live-quiz/admin/taxonomy/categories', 'livequiz.pool'],
+  ['PUT', `/api/live-quiz/admin/taxonomy/subjects/${ID}`, 'livequiz.pool'],
+  ['DELETE', `/api/live-quiz/admin/taxonomy/topics/${ID}`, 'livequiz.pool'],
+  ['GET', '/api/live-quiz/admin/questions', 'livequiz.view'],
+  ['GET', `/api/live-quiz/admin/questions/${ID}`, 'livequiz.view'],
+  ['POST', '/api/live-quiz/admin/questions', 'livequiz.pool'],
+  ['PUT', `/api/live-quiz/admin/questions/${ID}`, 'livequiz.pool'],
+  ['PATCH', `/api/live-quiz/admin/questions/${ID}`, 'livequiz.pool'],
+  ['POST', '/api/live-quiz/admin/questions/import/preview', 'livequiz.pool'],
+  ['POST', '/api/live-quiz/admin/questions/import', 'livequiz.pool'],
+  ['GET', '/api/live-quiz/admin/classes', 'livequiz.view'],
+  ['GET', `/api/live-quiz/admin/classes/${ID}`, 'livequiz.view'],
+  ['POST', `/api/live-quiz/admin/classes/${ID}/approve`, 'livequiz.review'],
+  ['POST', `/api/live-quiz/admin/classes/${ID}/request-changes`, 'livequiz.review'],
+  ['POST', `/api/live-quiz/admin/classes/${ID}/reject`, 'livequiz.review'],
+  ['POST', `/api/live-quiz/admin/classes/${ID}/cancel`, 'livequiz.manage'],
 ].map(([method, url, permission]) => ({ method, url, permission }));
 
 const CASES = [
