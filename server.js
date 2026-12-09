@@ -342,6 +342,9 @@ sequelize.sync({ force: false })
       setupEmailScheduler();
       setupQuizScheduledTasks();
 
+      // Quiz classes: cancels quizzes that ran out of time (never throws).
+      liveQuiz.start();
+
       // Emails feedback links to people who joined, a little after each class ends.
       try {
         require('./services/classFeedbackDispatchService').start();

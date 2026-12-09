@@ -86,7 +86,8 @@ function register(group, settings) {
   }
   GROUPS.push({ key: group.key, label: group.label, description: group.description ?? '' });
   for (const s of settings) {
-    const def = { ...s, group: group.key };
+    // `registered`: added by a feature module, so only admin apps that ask for all types list it.
+    const def = { ...s, group: group.key, registered: true };
     REGISTRY.push(def);
     BY_KEY.set(def.key, def);
   }
@@ -205,7 +206,8 @@ const ORIGINAL_TYPES = new Set(['money', 'percent']);
 async function list({ allTypes = false } = {}) {
   assertReady();
   await load();
-  const shown = (def) => allTypes || (def && ORIGINAL_TYPES.has(def.type));
+  // An older app sees exactly the settings it always did: the built-in money and percent ones.
+  const shown = (def) => allTypes || (def && ORIGINAL_TYPES.has(def.type) && !def.registered);
   const [meta] = await sequelize.query(
     `SELECT s.key, s.updated_at, u.firstname, u.lastname FROM platform_settings s LEFT JOIN "Users" u ON u.id = s.updated_by`
   );

@@ -2,6 +2,7 @@ const { handle } = require('../http');
 const taxonomy = require('../services/taxonomy');
 const pool = require('../services/pool');
 const poolImport = require('../services/poolImport');
+const review = require('../services/review');
 const { LiveQuizError } = require('../errors');
 
 /**
@@ -32,3 +33,10 @@ exports.setQuestionActive = handle((req) => pool.setActive(req.params.id, req.bo
 
 exports.previewImport = handle((req) => poolImport.preview(req.body?.rows), 'Previewing a pool import');
 exports.commitImport = handle((req) => poolImport.commit(req.body?.rows, req.user), 'Importing pool questions');
+
+exports.listClasses = handle((req) => review.list(req.query), 'Listing quiz classes');
+exports.getClass = handle((req) => review.detail(req.params.id), 'Reading a quiz class');
+exports.approveClass = handle((req) => review.approve(req.user, req.params.id, req.body ?? {}), 'Approving a quiz class');
+exports.requestClassChanges = handle((req) => review.requestChanges(req.user, req.params.id, req.body ?? {}), 'Asking for quiz class changes');
+exports.rejectClass = handle((req) => review.reject(req.user, req.params.id, req.body ?? {}), 'Rejecting a quiz class');
+exports.cancelClass = handle((req) => review.cancelByStaff(req.user, req.params.id, req.body ?? {}), 'Cancelling a quiz class');

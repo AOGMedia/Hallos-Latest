@@ -122,8 +122,10 @@ const PERMISSION_GROUPS = [
     key: 'livequiz',
     label: 'Quiz classes',
     permissions: [
-      { code: 'livequiz.view', label: 'See the quiz class question pool' },
+      { code: 'livequiz.view', label: 'See quiz classes and the question pool' },
       { code: 'livequiz.pool', label: 'Add, edit, import and switch off pool questions, and manage their categories' },
+      { code: 'livequiz.review', label: 'Approve, send back or reject quiz classes (approving holds the host’s reward money)', risky: true },
+      { code: 'livequiz.manage', label: 'Cancel quiz classes (held rewards go back to the host)', risky: true },
     ],
   },
   {

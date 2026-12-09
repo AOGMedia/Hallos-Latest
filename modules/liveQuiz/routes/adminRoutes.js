@@ -28,4 +28,14 @@ router.get('/questions/:id', view, admin.getQuestion);
 router.put('/questions/:id', manage, admin.updateQuestion);
 router.patch('/questions/:id', manage, admin.setQuestionActive);
 
+// Quiz classes hosts send for review.
+const review = requirePermission('livequiz.review');
+const oversee = requirePermission('livequiz.manage');
+router.get('/classes', view, admin.listClasses);
+router.get('/classes/:id', view, admin.getClass);
+router.post('/classes/:id/approve', review, admin.approveClass);
+router.post('/classes/:id/request-changes', review, admin.requestClassChanges);
+router.post('/classes/:id/reject', review, admin.rejectClass);
+router.post('/classes/:id/cancel', oversee, admin.cancelClass);
+
 module.exports = router;
