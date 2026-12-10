@@ -97,6 +97,7 @@ const DIRECT = [
   ['POST', `/api/live-quiz/admin/classes/${ID}/request-changes`, 'livequiz.review'],
   ['POST', `/api/live-quiz/admin/classes/${ID}/reject`, 'livequiz.review'],
   ['POST', `/api/live-quiz/admin/classes/${ID}/cancel`, 'livequiz.manage'],
+  ['POST', `/api/live-quiz/admin/payments/${ID}/retry-refund`, 'livequiz.manage'],
 ].map(([method, url, permission]) => ({ method, url, permission }));
 
 const CASES = [

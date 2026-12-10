@@ -7,6 +7,8 @@ const { setting } = require('../settings');
 const money = require('./money');
 const store = require('./store');
 const pool = require('./pool');
+const registrations = require('./registrations');
+const checkout = require('./checkout');
 const taxonomy = require('./taxonomy');
 const { costOf, holdAndOpen, cancel, withLockedEpisode, assertVersion } = require('./lifecycle');
 
@@ -24,8 +26,19 @@ function assertOwner(row, user) {
 async function full(row, transaction) {
   const children = await store.loadChildren(row, transaction);
   const cost = costOf(row, children);
-  const [hold, balance] = await Promise.all([money.holdOf(row.id), money.balanceOf(row.host_id, row.currency)]);
+  const [hold, balance, signups] = await Promise.all([
+    money.holdOf(row.id),
+    money.balanceOf(row.host_id, row.currency),
+    registrations.summaryOf(row.id),
+  ]);
+  const shared = ['open', 'live'].includes(row.status);
   return store.toApi(row, children, {
+    registrations: { confirmed: signups.confirmed },
+    // Join links for each team, once contestants can register.
+    teamLinks: shared && row.kind === 'competition'
+      ? children.teams.map((t) => ({ teamId: t.id, name: t.name, url: `${checkout.quizUrl(row.id)}?team=${t.join_token}` }))
+      : [],
+    shareUrl: shared ? checkout.quizUrl(row.id) : null,
     rewardCost: { amount: cost.amountMinor / 100, currency: cost.currency },
     hold,
     walletBalance: { amount: balance, currency: row.currency },
@@ -96,6 +109,16 @@ async function save(user, id, input) {
     }
 
     const before = store.toDraft(row, children);
+    const { confirmed } = await registrations.summaryOf(row.id);
+    if (confirmed > 0 && rules.needsReview(before, draft)) {
+      throw new LiveQuizError(
+        409,
+        `${confirmed} ${confirmed === 1 ? 'person has' : 'people have'} registered, so only the start time, length and contestant limit can change now.`
+      );
+    }
+    if (draft.maxContestants < confirmed) {
+      throw new LiveQuizError(400, `${confirmed} people have registered, so the limit can’t be lower than ${confirmed}.`, { field: 'maxContestants' });
+    }
     if (rules.needsReview(before, draft)) {
       // Back to review, with the whole quiz checked again (no notice period: it was already accepted).
       rules.assertSubmittable(draft, { ...limits, noticeHours: 0 }, new Date());
@@ -113,6 +136,19 @@ async function save(user, id, input) {
     await store.writeDraft(row, draft, transaction);
     if (before.startsAt?.getTime() !== draft.startsAt.getTime()) {
       await store.logActivity(row.id, user.id, 'rescheduled', { from: before.startsAt, to: draft.startsAt }, transaction);
+      if (confirmed > 0) {
+        // Reminders follow the new time.
+        await store.run(
+          "UPDATE live_quiz_registrations SET reminded_day_at = NULL, reminded_soon_at = NULL WHERE episode_id = :id AND status = 'confirmed'",
+          { id: row.id },
+          transaction
+        );
+        const people = await store.select("SELECT user_id FROM live_quiz_registrations WHERE episode_id = :id AND status = 'confirmed'", { id: row.id }, transaction);
+        transaction.afterCommit(() => {
+          const notify = require('../notify');
+          for (const p of people) notify.tellContestant(p.user_id, row.id, 'rescheduled', { title: row.title, startsAt: draft.startsAt });
+        });
+      }
     }
     return { event: null };
   });
@@ -280,7 +316,14 @@ async function checkImport(rows) {
   return { questions: errors.length ? [] : questions, errors };
 }
 
+/** The host's list of who registered (names and teams only). */
+async function contestantsOf(user, id) {
+  const row = await store.loadEpisode(id);
+  assertOwner(row, user);
+  return { items: await registrations.contestants(row.id) };
+}
+
 module.exports = {
-  get, listMine, create, save, remove, submit, withdraw, fund, cancelByHost,
+  get, listMine, create, save, remove, submit, withdraw, fund, cancelByHost, contestantsOf,
   browsePool, poolTaxonomy, pickFromPool, checkImport,
 };

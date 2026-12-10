@@ -106,4 +106,86 @@ async function tellHost(hostId, episodeId, kind, data) {
   }
 }
 
-module.exports = { tellHost, manageUrl, MESSAGES, escapeHtml };
+// ---- Contestants ----
+
+/** The quiz class page contestants see. */
+const quizUrl = (episodeId) => `${process.env.CLIENT_URL || 'https://hallos.net'}/quiz-classes/${episodeId}`;
+const when = (date) => (date ? new Date(date).toUTCString() : '');
+
+const REFUND_REASONS = {
+  duplicate: 'you were already registered',
+  not_available: 'the place was no longer available by the time the payment arrived',
+  amount_mismatch: 'the payment didn’t match the entry fee',
+};
+
+const CONTESTANT_MESSAGES = {
+  registered: ({ title, startsAt }) => ({
+    subject: `You’re in: ${title}`,
+    heading: 'You’re registered',
+    paragraphs: [`Your place in ${title} is confirmed.`, startsAt ? `It starts ${when(startsAt)}. We’ll remind you before it begins.` : ''].filter(Boolean),
+    actionLabel: 'See the quiz class',
+  }),
+  reminder_day: ({ title, startsAt }) => ({
+    subject: `Coming up: ${title}`,
+    heading: 'Your quiz class is coming up',
+    paragraphs: [`${title} starts ${when(startsAt)}.`, 'Join a few minutes early to settle in.'],
+    actionLabel: 'See the quiz class',
+  }),
+  reminder_soon: ({ title }) => ({
+    subject: `Starting soon: ${title}`,
+    heading: 'Your quiz class starts soon',
+    paragraphs: [`${title} starts in a few minutes. Get ready!`],
+    actionLabel: 'Go to the quiz class',
+  }),
+  rescheduled: ({ title, startsAt }) => ({
+    subject: `New time: ${title}`,
+    heading: 'Your quiz class has a new time',
+    paragraphs: [`The host moved ${title}. It now starts ${when(startsAt)}.`, 'Your place is kept.'],
+    actionLabel: 'See the quiz class',
+  }),
+  cancelled: ({ title, reason, amount, currency, method }) => ({
+    subject: `Cancelled: ${title}`,
+    heading: 'This quiz class was cancelled',
+    paragraphs: [
+      `${title} won’t go ahead.`,
+      reason ? `Why: ${reason}` : '',
+      amount > 0 && method === 'wallet' ? `Your ${formatMoney(amount, currency)} entry fee is back in your Hallos wallet.` : '',
+      amount > 0 && method === 'card' ? `Your ${formatMoney(amount, currency)} entry fee is being refunded to your card. Banks usually take a few days to show it.` : '',
+    ].filter(Boolean),
+    actionLabel: 'Find another quiz class',
+  }),
+  payment_refunding: ({ title, reason }) => ({
+    subject: `Refund on its way: ${title}`,
+    heading: 'We’re refunding your payment',
+    paragraphs: [
+      `Your card payment for ${title} couldn’t be used because ${REFUND_REASONS[reason] || 'the place was no longer available'}.`,
+      'We’re sending it back to your card in full. Banks usually take a few days to show it.',
+    ],
+    actionLabel: 'See the quiz class',
+  }),
+  refunded: ({ amount, currency }) => ({
+    subject: 'Your quiz class refund was sent',
+    heading: 'Refund sent',
+    paragraphs: [`We sent ${formatMoney(amount, currency)} back to your card. Your bank may take a few days to show it.`],
+    actionLabel: 'See the quiz class',
+  }),
+};
+
+/** Emails a contestant. `kind` is a key of CONTESTANT_MESSAGES. Never throws. */
+async function tellContestant(userId, episodeId, kind, data) {
+  try {
+    const person = await hostOf(userId);
+    if (!person?.email) return;
+    const message = CONTESTANT_MESSAGES[kind](data);
+    await transporter.sendMail({
+      from: `"hallos Team" <${process.env.EMAIL_USER}>`,
+      to: person.email,
+      subject: message.subject.slice(0, 150),
+      html: layout({ firstname: person.firstname, ...message, actionUrl: kind === 'cancelled' ? `${process.env.CLIENT_URL || 'https://hallos.net'}/quiz-classes` : quizUrl(episodeId) }),
+    });
+  } catch (error) {
+    console.error(`[LiveQuiz] Email "${kind}" to contestant ${userId} failed:`, error.message);
+  }
+}
+
+module.exports = { tellHost, tellContestant, manageUrl, quizUrl, MESSAGES, CONTESTANT_MESSAGES, escapeHtml };

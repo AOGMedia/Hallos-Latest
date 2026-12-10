@@ -177,6 +177,60 @@ const STATEMENTS = [
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
   )`,
   'CREATE INDEX IF NOT EXISTS live_quiz_activity_episode ON live_quiz_activity (episode_id, created_at)',
+
+  // ---- Step 3: registration ----
+  // One row per person per episode. 'pending' while a card checkout is open;
+  // 'confirmed' once free, paid from the wallet, or the card payment arrived.
+  `CREATE TABLE IF NOT EXISTS live_quiz_registrations (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    episode_id UUID NOT NULL REFERENCES live_quiz_episodes(id) ON DELETE CASCADE,
+    user_id INTEGER NOT NULL,
+    team_id UUID REFERENCES live_quiz_teams(id) ON DELETE SET NULL,
+    status VARCHAR(10) NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'confirmed', 'cancelled')),
+    method VARCHAR(6) NOT NULL CHECK (method IN ('free', 'wallet', 'card')),
+    is_test BOOLEAN NOT NULL DEFAULT false,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    confirmed_at TIMESTAMPTZ,
+    cancelled_at TIMESTAMPTZ,
+    reminded_day_at TIMESTAMPTZ,
+    reminded_soon_at TIMESTAMPTZ
+  )`,
+  'CREATE UNIQUE INDEX IF NOT EXISTS live_quiz_registrations_one ON live_quiz_registrations (episode_id, user_id)',
+  'CREATE INDEX IF NOT EXISTS live_quiz_registrations_user ON live_quiz_registrations (user_id, created_at DESC)',
+  'CREATE INDEX IF NOT EXISTS live_quiz_registrations_team ON live_quiz_registrations (team_id) WHERE status = \'confirmed\'',
+  // Each payment attempt for a registration (wallet or card), and its refund.
+  // Registration fees are held here until the quiz ends (paid out in step 5).
+  `CREATE TABLE IF NOT EXISTS live_quiz_payments (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    registration_id UUID NOT NULL REFERENCES live_quiz_registrations(id) ON DELETE CASCADE,
+    episode_id UUID NOT NULL REFERENCES live_quiz_episodes(id),
+    user_id INTEGER NOT NULL,
+    method VARCHAR(6) NOT NULL CHECK (method IN ('wallet', 'card')),
+    gateway VARCHAR(10) CHECK (gateway IN ('paystack', 'stripe')),
+    reference VARCHAR(120) NOT NULL,
+    amount_minor BIGINT NOT NULL CHECK (amount_minor > 0),
+    currency VARCHAR(3) NOT NULL CHECK (currency IN ('NGN', 'USD')),
+    price_points NUMERIC(12, 2) NOT NULL,
+    minor_per_point BIGINT NOT NULL,
+    status VARCHAR(16) NOT NULL DEFAULT 'initiated' CHECK (status IN
+      ('initiated', 'paid', 'abandoned', 'refund_pending', 'refund_sent', 'refunded', 'refund_failed', 'settled')),
+    is_test BOOLEAN NOT NULL DEFAULT false,
+    refund_reason VARCHAR(40),
+    refund_id VARCHAR(120),
+    refund_reference VARCHAR(120),
+    refund_attempts INTEGER NOT NULL DEFAULT 0,
+    next_attempt_at TIMESTAMPTZ,
+    last_error TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    paid_at TIMESTAMPTZ,
+    refunded_at TIMESTAMPTZ
+  )`,
+  'CREATE UNIQUE INDEX IF NOT EXISTS live_quiz_payments_reference ON live_quiz_payments (reference)',
+  'CREATE INDEX IF NOT EXISTS live_quiz_payments_registration ON live_quiz_payments (registration_id)',
+  'CREATE INDEX IF NOT EXISTS live_quiz_payments_episode ON live_quiz_payments (episode_id, status)',
+  "CREATE INDEX IF NOT EXISTS live_quiz_payments_refunds ON live_quiz_payments (next_attempt_at) WHERE status IN ('refund_pending', 'refund_sent')",
+  // At most one paid (held) payment per registration: a second one is refunded.
+  "CREATE UNIQUE INDEX IF NOT EXISTS live_quiz_payments_one_paid ON live_quiz_payments (registration_id) WHERE status = 'paid'",
 ];
 
 let ready = false;

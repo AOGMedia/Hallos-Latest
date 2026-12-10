@@ -37,5 +37,7 @@ router.post('/classes/:id/approve', review, admin.approveClass);
 router.post('/classes/:id/request-changes', review, admin.requestClassChanges);
 router.post('/classes/:id/reject', review, admin.rejectClass);
 router.post('/classes/:id/cancel', oversee, admin.cancelClass);
+// A card refund the gateway refused: try it again.
+router.post('/payments/:id/retry-refund', oversee, admin.retryRefund);
 
 module.exports = router;

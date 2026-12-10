@@ -4,6 +4,7 @@ const { rewardPoints, pointsToMinor } = require('../rules/quizClass');
 const { minorPerPoint } = require('../limits');
 const money = require('./money');
 const store = require('./store');
+const registrations = require('./registrations');
 
 /**
  * Status changes that move money, shared by the host's actions and staff's.
@@ -34,14 +35,29 @@ async function holdAndOpen(row, children, transaction) {
 
 const CANCELLABLE = ['in_review', 'changes_requested', 'awaiting_funds', 'open'];
 
-/** Cancels and gives back any held rewards. Returns the amount given back (major units). */
+/**
+ * Cancels, gives back any held rewards, and refunds every contestant in full
+ * (wallet payments at once, card payments through the refund worker).
+ * Contestants are emailed once the transaction commits.
+ * Returns the reward amount given back to the host (major units).
+ */
 async function cancel(row, { actorId, reason, by }, transaction) {
   if (!CANCELLABLE.includes(row.status)) {
     throw new LiveQuizError(409, row.status === 'draft' ? 'This quiz is still a draft. Delete it instead.' : 'This quiz can’t be cancelled now.');
   }
   const released = await money.release(row.id, { reason: `cancelled_by_${by}`, title: row.title }, transaction);
+  const people = await registrations.cancelAll(row, transaction);
   await store.setStatus(row.id, 'cancelled', { cancelledAt: new Date(), cancelReason: reason || null }, transaction);
-  await store.logActivity(row.id, actorId, 'cancelled', { by, reason: reason || null, released: released / 100 }, transaction);
+  await store.logActivity(row.id, actorId, 'cancelled', { by, reason: reason || null, released: released / 100, contestants: people.length }, transaction);
+  transaction.afterCommit(() => {
+    const notify = require('../notify');
+    for (const person of people) {
+      notify.tellContestant(person.userId, row.id, 'cancelled', { title: row.title, reason: reason || null, ...person });
+    }
+    if (people.some((p) => p.method === 'card')) {
+      require('./refunds').processDue().catch((error) => console.error('[LiveQuiz] Refunds after cancelling failed:', error.message));
+    }
+  });
   return released / 100;
 }
 

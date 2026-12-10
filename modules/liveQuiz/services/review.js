@@ -86,11 +86,15 @@ async function detail(id) {
   const row = await store.loadEpisode(id);
   const children = await store.loadChildren(row);
   const cost = costOf(row, children);
-  const [hold, balance, host, activity] = await Promise.all([
+  const registrations = require('./registrations');
+  const [hold, balance, host, activity, signups, contestants, refunds] = await Promise.all([
     money.holdOf(row.id),
     money.balanceOf(row.host_id, row.currency),
     hostProfile(row.host_id),
     store.activityOf(row.id),
+    registrations.summaryOf(row.id),
+    registrations.contestants(row.id),
+    require('./refunds').listForEpisode(row.id),
   ]);
   return store.toApi(row, children, {
     rewardCost: { amount: cost.amountMinor / 100, currency: cost.currency },
@@ -98,6 +102,7 @@ async function detail(id) {
     walletBalance: { amount: balance, currency: row.currency },
     host,
     activity,
+    registrations: { confirmed: signups.confirmed, payments: signups.payments, contestants, refunds },
   });
 }
 

@@ -67,6 +67,12 @@ const handlePaystackWebhookInMode = async (req, res) => {
       const contentType = metadata.contentType;
       const contentId = metadata.contentId;
 
+      // ── QUIZ CLASS REGISTRATION: owned by modules/liveQuiz, never a Purchase ──
+      if (require('../modules/liveQuiz').isRegistrationPayment(event.data)) {
+        await require('../modules/liveQuiz').handleGatewayPayment('paystack', event.data);
+        return res.status(200).send('Webhook processed');
+      }
+
       // ── WALLET TOP-UP: handle separately, no Purchase record needed ──
       if (metadata.type === 'wallet_topup') {
         console.log('[Paystack Webhook] Processing wallet top-up:', reference);
@@ -551,6 +557,12 @@ const handleStripeWebhookInMode = async (req, res) => {
     // Handle checkout.session.completed event (payment completed)
     if (event.type === 'checkout.session.completed') {
       const session = event.data.object;
+
+      // ── QUIZ CLASS REGISTRATION: owned by modules/liveQuiz, never a Purchase ──
+      if (require('../modules/liveQuiz').isRegistrationPayment(session)) {
+        await require('../modules/liveQuiz').handleGatewayPayment('stripe', session);
+        return res.status(200).json({ received: true });
+      }
 
       // Extract metadata
       const userId = parseInt(session.metadata.userId);
