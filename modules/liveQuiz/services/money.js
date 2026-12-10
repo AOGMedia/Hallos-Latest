@@ -120,6 +120,26 @@ async function release(episodeId, { reason, title }, transaction) {
   return amount;
 }
 
+/**
+ * Takes `amountMinor` from a wallet (wallet row locked, balance checked under the
+ * lock). Returns { ok: true } or { ok: false, balanceMinor, shortfallMinor }.
+ */
+async function debit({ userId, currency, amountMinor, reference, description, metadata }, transaction) {
+  const wallet = await lockedWallet(userId, currency, transaction);
+  const balance = Number(wallet.balance_available);
+  if (balance < amountMinor) return { ok: false, balanceMinor: balance, shortfallMinor: amountMinor - balance };
+  await wallet.update({ balance_available: balance - amountMinor }, { transaction });
+  await history(wallet, { type: 'transfer_out', amount: amountMinor, currency, reference, description: String(description).slice(0, 250), metadata }, transaction);
+  return { ok: true };
+}
+
+/** Puts `amountMinor` into a wallet (wallet row locked). */
+async function credit({ userId, currency, amountMinor, reference, description, metadata }, transaction) {
+  const wallet = await lockedWallet(userId, currency, transaction);
+  await wallet.update({ balance_available: Number(wallet.balance_available) + amountMinor }, { transaction });
+  await history(wallet, { type: 'transfer_in', amount: amountMinor, currency, reference, description: String(description).slice(0, 250), metadata }, transaction);
+}
+
 /** The current hold for display (not locked), or null. */
 async function holdOf(episodeId) {
   const [row] = await select(
@@ -135,4 +155,4 @@ async function balanceOf(userId, currency) {
   return wallet ? Number(wallet.balance_available) / 100 : 0;
 }
 
-module.exports = { hold, release, holdOf, balanceOf };
+module.exports = { hold, release, holdOf, balanceOf, debit, credit };

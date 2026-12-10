@@ -30,5 +30,6 @@ router.post('/classes/:id/submit', host.submit);
 router.post('/classes/:id/withdraw', host.withdraw);
 router.post('/classes/:id/fund', host.fund);
 router.post('/classes/:id/cancel', host.cancel);
+router.get('/classes/:id/registrations', host.contestants);
 
 module.exports = router;

@@ -39,4 +39,5 @@ exports.getClass = handle((req) => review.detail(req.params.id), 'Reading a quiz
 exports.approveClass = handle((req) => review.approve(req.user, req.params.id, req.body ?? {}), 'Approving a quiz class');
 exports.requestClassChanges = handle((req) => review.requestChanges(req.user, req.params.id, req.body ?? {}), 'Asking for quiz class changes');
 exports.rejectClass = handle((req) => review.reject(req.user, req.params.id, req.body ?? {}), 'Rejecting a quiz class');
+exports.retryRefund = handle((req) => require('../services/refunds').retry(req.params.id), 'Retrying a quiz class refund');
 exports.cancelClass = handle((req) => review.cancelByStaff(req.user, req.params.id, req.body ?? {}), 'Cancelling a quiz class');

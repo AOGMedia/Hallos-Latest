@@ -15,7 +15,16 @@ const { config } = require('./config');
 const calls = [];
 const behaviour = { paystackRefund: 'accept', stripeRefund: 'accept' }; // accept | refuse | down
 const reversed = new Set(); // Paystack payments already refunded
+// Checkouts opened through the fake, so verify can answer like the real gateway.
+// `paid` lists the ones the buyer has "paid" (see markPaid).
+const opened = new Map();
+const paid = new Set();
 let nextId = 1000;
+
+/** Pretends the buyer finished paying this checkout (Paystack reference or Stripe session id). */
+const markPaid = (reference) => paid.add(reference);
+/** What a checkout was opened with: { amount, currency, metadata, ... } or undefined. */
+const openedCheckout = (reference) => opened.get(reference);
 
 const readBody = (req) =>
   new Promise((resolve) => {
@@ -44,6 +53,7 @@ const send = (res, status, body) => {
 function paystack(req, res, path, body, url) {
   let m;
   if (req.method === 'POST' && path === '/transaction/initialize') {
+    opened.set(body.reference, { gateway: 'paystack', amount: Number(body.amount), currency: body.currency, metadata: body.metadata, callback: body.callback_url });
     return send(res, 200, {
       status: true,
       data: { authorization_url: `https://checkout.fake/${body.reference}`, access_code: `ac_${body.reference}`, reference: body.reference },
@@ -51,6 +61,15 @@ function paystack(req, res, path, body, url) {
   }
   if (req.method === 'GET' && (m = path.match(/^\/transaction\/verify\/(.+)$/))) {
     const ref = decodeURIComponent(m[1]);
+    const checkout = opened.get(ref);
+    if (checkout) {
+      // A checkout opened through the fake: unpaid until markPaid().
+      const status = reversed.has(ref) ? 'reversed' : paid.has(ref) ? 'success' : 'abandoned';
+      return send(res, 200, {
+        status: true,
+        data: { id: 5000 + (ref.length % 100), reference: ref, status, amount: checkout.amount, currency: checkout.currency, metadata: checkout.metadata, domain: 'live' },
+      });
+    }
     return send(res, 200, { status: true, data: { id: 5000 + (ref.length % 100), reference: ref, status: reversed.has(ref) ? 'reversed' : 'success' } });
   }
   if (req.method === 'GET' && path === '/refund') {
@@ -68,9 +87,42 @@ function paystack(req, res, path, body, url) {
   return send(res, 404, { status: false, message: `Fake Paystack has no ${req.method} ${url}` });
 }
 
-function stripe(req, res, path) {
+/** Stripe sends nested form fields as "metadata[type]"; this gathers one group back into an object. */
+const group = (body, name) =>
+  Object.fromEntries(
+    Object.entries(body)
+      .filter(([k]) => k.startsWith(`${name}[`))
+      .map(([k, v]) => [k.slice(name.length + 1, -1), v])
+  );
+
+function stripe(req, res, path, body) {
   let m;
+  if (req.method === 'POST' && path === '/v1/checkout/sessions') {
+    // Random like Stripe's: the test database keeps sessions from earlier runs.
+    const id = `cs_fake_${crypto.randomBytes(8).toString('hex')}`;
+    opened.set(id, {
+      gateway: 'stripe',
+      amount: Number(body['line_items[0][price_data][unit_amount]']),
+      currency: String(body['line_items[0][price_data][currency]'] || 'usd'),
+      metadata: group(body, 'metadata'),
+      success: body.success_url,
+    });
+    return send(res, 200, { id, object: 'checkout.session', url: `https://checkout.fake/${id}` });
+  }
   if (req.method === 'GET' && (m = path.match(/^\/v1\/checkout\/sessions\/([^/]+)$/))) {
+    const checkout = opened.get(m[1]);
+    if (checkout) {
+      return send(res, 200, {
+        id: m[1],
+        object: 'checkout.session',
+        livemode: true,
+        payment_intent: `pi_for_${m[1]}`,
+        payment_status: paid.has(m[1]) ? 'paid' : 'unpaid',
+        amount_total: checkout.amount,
+        currency: checkout.currency,
+        metadata: checkout.metadata,
+      });
+    }
     return send(res, 200, { id: m[1], object: 'checkout.session', payment_intent: `pi_for_${m[1]}` });
   }
   if (req.method === 'POST' && path === '/v1/refunds') {
@@ -94,7 +146,7 @@ async function startFakeGateways() {
     const key = String(req.headers.authorization || '').replace(/^Bearer\s+/i, '');
     const gateway = url.pathname.startsWith('/v1/') ? 'stripe' : 'paystack';
     calls.push({ gateway, method: req.method, path: url.pathname, query: Object.fromEntries(url.searchParams), body, key });
-    return gateway === 'stripe' ? stripe(req, res, url.pathname) : paystack(req, res, url.pathname, body, req.url);
+    return gateway === 'stripe' ? stripe(req, res, url.pathname, body) : paystack(req, res, url.pathname, body, req.url);
   });
   await new Promise((resolve, reject) => {
     server.once('error', reject);
@@ -176,6 +228,8 @@ module.exports = {
   resetFakeGateways,
   calls,
   behaviour,
+  markPaid,
+  openedCheckout,
   reference,
   paystackWebhook,
   stripeWebhook,

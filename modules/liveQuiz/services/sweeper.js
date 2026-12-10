@@ -64,6 +64,11 @@ async function sweep() {
     await sweepOnce();
   } catch (error) {
     console.error('[LiveQuiz] Sweeper failed:', error.message);
+  }
+  try {
+    if (isReady()) await require('./registrationJobs').runAll();
+  } catch (error) {
+    console.error('[LiveQuiz] Registration jobs failed:', error.message);
   } finally {
     running = false;
   }
