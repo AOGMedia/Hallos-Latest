@@ -2,8 +2,8 @@
  * Quiz live classes: a self-contained module. The rest of Hallos uses exactly
  * these things from it:
  *
- *   router                mounted at /api/live-quiz (staff under /admin, contestants
- *                         and visitors next, hosts at the root)
+ *   router                mounted at /api/live-quiz (staff under /admin, the quiz room
+ *                         under /room, contestants and visitors next, hosts at the root)
  *   ensure                the boot step that creates the module's tables (never throws)
  *   start                 background jobs, called once the server is listening (never throws)
  *   isRegistrationPayment the payment webhooks ask this first, and hand matching
@@ -18,6 +18,7 @@ const { TYPE } = require('./services/checkout');
 
 const router = express.Router();
 router.use('/admin', require('./routes/adminRoutes'));
+router.use('/room', require('./routes/roomRoutes'));
 router.use('/', require('./routes/contestantRoutes'));
 router.use('/', require('./routes/hostRoutes'));
 
@@ -26,6 +27,11 @@ function start() {
     require('./services/sweeper').startSweeper();
   } catch (error) {
     console.error('⚠️ Quiz class sweeper could not start:', error.message);
+  }
+  try {
+    require('./room/jobs').startRoomSweep();
+  } catch (error) {
+    console.error('⚠️ Quiz room sweep could not start:', error.message);
   }
 }
 

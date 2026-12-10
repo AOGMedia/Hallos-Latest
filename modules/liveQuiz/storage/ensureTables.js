@@ -231,6 +231,111 @@ const STATEMENTS = [
   "CREATE INDEX IF NOT EXISTS live_quiz_payments_refunds ON live_quiz_payments (next_attempt_at) WHERE status IN ('refund_pending', 'refund_sent')",
   // At most one paid (held) payment per registration: a second one is refunded.
   "CREATE UNIQUE INDEX IF NOT EXISTS live_quiz_payments_one_paid ON live_quiz_payments (registration_id) WHERE status = 'paid'",
+
+  // ---- Step 4: the quiz room ----
+  // Live state on the episode: its video call, when it went live and ended,
+  // pauses, the host's last ping, the room's chat settings, and the event counter
+  // (every room event carries the next number, so clients can spot a gap).
+  'ALTER TABLE live_quiz_episodes ADD COLUMN IF NOT EXISTS call_id VARCHAR(64)',
+  'ALTER TABLE live_quiz_episodes ADD COLUMN IF NOT EXISTS live_at TIMESTAMPTZ',
+  'ALTER TABLE live_quiz_episodes ADD COLUMN IF NOT EXISTS ended_at TIMESTAMPTZ',
+  'ALTER TABLE live_quiz_episodes ADD COLUMN IF NOT EXISTS end_reason VARCHAR(20)',
+  'ALTER TABLE live_quiz_episodes ADD COLUMN IF NOT EXISTS paused_at TIMESTAMPTZ',
+  'ALTER TABLE live_quiz_episodes ADD COLUMN IF NOT EXISTS pause_reason VARCHAR(12)',
+  'ALTER TABLE live_quiz_episodes ADD COLUMN IF NOT EXISTS host_seen_at TIMESTAMPTZ',
+  'ALTER TABLE live_quiz_episodes ADD COLUMN IF NOT EXISTS slow_mode_seconds INTEGER NOT NULL DEFAULT 0',
+  'ALTER TABLE live_quiz_episodes ADD COLUMN IF NOT EXISTS event_seq BIGINT NOT NULL DEFAULT 0',
+  "CREATE INDEX IF NOT EXISTS live_quiz_episodes_live ON live_quiz_episodes (status) WHERE status = 'live'",
+  // Everyone who joined the room: co-hosts, chat mutes, removals, and the
+  // contestant's current device ("seat": the newest device plays).
+  `CREATE TABLE IF NOT EXISTS live_quiz_room_members (
+    episode_id UUID NOT NULL REFERENCES live_quiz_episodes(id) ON DELETE CASCADE,
+    user_id INTEGER NOT NULL,
+    cohost BOOLEAN NOT NULL DEFAULT false,
+    chat_muted BOOLEAN NOT NULL DEFAULT false,
+    removed BOOLEAN NOT NULL DEFAULT false,
+    seat VARCHAR(40),
+    joined_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    last_seen_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (episode_id, user_id)
+  )`,
+  'CREATE INDEX IF NOT EXISTS live_quiz_room_members_cohosts ON live_quiz_room_members (episode_id) WHERE cohost',
+  // One row per pushed question. Deadlines live here, so a restart resumes them.
+  `CREATE TABLE IF NOT EXISTS live_quiz_rounds (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    episode_id UUID NOT NULL REFERENCES live_quiz_episodes(id) ON DELETE CASCADE,
+    question_id UUID NOT NULL REFERENCES live_quiz_episode_questions(id) ON DELETE CASCADE,
+    number INTEGER NOT NULL,
+    status VARCHAR(10) NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'answering', 'won', 'timed_out', 'skipped')),
+    points INTEGER NOT NULL DEFAULT 0,
+    seconds INTEGER NOT NULL,
+    turn_team_id UUID,
+    open_to_all BOOLEAN NOT NULL DEFAULT false,
+    opened_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    deadline_at TIMESTAMPTZ,
+    remaining_ms INTEGER,
+    answerer_id INTEGER,
+    picked_at TIMESTAMPTZ,
+    answer_deadline_at TIMESTAMPTZ,
+    winner_id INTEGER,
+    closed_at TIMESTAMPTZ
+  )`,
+  "CREATE UNIQUE INDEX IF NOT EXISTS live_quiz_rounds_one_open ON live_quiz_rounds (episode_id) WHERE status IN ('open', 'answering')",
+  'CREATE UNIQUE INDEX IF NOT EXISTS live_quiz_rounds_question ON live_quiz_rounds (episode_id, question_id)',
+  "CREATE INDEX IF NOT EXISTS live_quiz_rounds_due ON live_quiz_rounds (deadline_at, answer_deadline_at) WHERE status IN ('open', 'answering')",
+  // Raised hands, in arrival order. up -> picked -> done, or up -> down (lowered).
+  `CREATE TABLE IF NOT EXISTS live_quiz_hands (
+    round_id UUID NOT NULL REFERENCES live_quiz_rounds(id) ON DELETE CASCADE,
+    episode_id UUID NOT NULL,
+    user_id INTEGER NOT NULL,
+    team_id UUID,
+    state VARCHAR(8) NOT NULL DEFAULT 'up' CHECK (state IN ('up', 'down', 'picked', 'done')),
+    raised_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+    PRIMARY KEY (round_id, user_id)
+  )`,
+  "CREATE INDEX IF NOT EXISTS live_quiz_hands_queue ON live_quiz_hands (round_id, raised_at) WHERE state = 'up'",
+  // One answer per person per round (a timeout counts as an answer with no option).
+  `CREATE TABLE IF NOT EXISTS live_quiz_attempts (
+    round_id UUID NOT NULL REFERENCES live_quiz_rounds(id) ON DELETE CASCADE,
+    episode_id UUID NOT NULL,
+    user_id INTEGER NOT NULL,
+    option_index SMALLINT,
+    correct BOOLEAN NOT NULL,
+    points INTEGER NOT NULL DEFAULT 0,
+    answer_ms INTEGER NOT NULL DEFAULT 0,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (round_id, user_id)
+  )`,
+  // Running totals, changed in the same transaction as each answer.
+  `CREATE TABLE IF NOT EXISTS live_quiz_scores (
+    episode_id UUID NOT NULL REFERENCES live_quiz_episodes(id) ON DELETE CASCADE,
+    user_id INTEGER NOT NULL,
+    team_id UUID,
+    answered INTEGER NOT NULL DEFAULT 0,
+    correct INTEGER NOT NULL DEFAULT 0,
+    points INTEGER NOT NULL DEFAULT 0,
+    answer_ms BIGINT NOT NULL DEFAULT 0,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (episode_id, user_id)
+  )`,
+  'CREATE INDEX IF NOT EXISTS live_quiz_scores_board ON live_quiz_scores (episode_id, points DESC, correct DESC, answer_ms)',
+  // Gifts sent in the room. The host's share is credited at once.
+  `CREATE TABLE IF NOT EXISTS live_quiz_gifts (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    episode_id UUID NOT NULL REFERENCES live_quiz_episodes(id),
+    sender_id INTEGER NOT NULL,
+    host_id INTEGER NOT NULL,
+    gift_code VARCHAR(20) NOT NULL,
+    points NUMERIC(12, 2) NOT NULL,
+    amount_minor BIGINT NOT NULL CHECK (amount_minor > 0),
+    currency VARCHAR(3) NOT NULL CHECK (currency IN ('NGN', 'USD')),
+    minor_per_point BIGINT NOT NULL,
+    host_share_minor BIGINT NOT NULL,
+    idempotency_key VARCHAR(64) NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+  )`,
+  'CREATE INDEX IF NOT EXISTS live_quiz_gifts_episode ON live_quiz_gifts (episode_id, created_at)',
+  'CREATE UNIQUE INDEX IF NOT EXISTS live_quiz_gifts_once ON live_quiz_gifts (sender_id, idempotency_key)',
 ];
 
 let ready = false;

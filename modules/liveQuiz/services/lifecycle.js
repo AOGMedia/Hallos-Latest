@@ -41,8 +41,9 @@ const CANCELLABLE = ['in_review', 'changes_requested', 'awaiting_funds', 'open']
  * Contestants are emailed once the transaction commits.
  * Returns the reward amount given back to the host (major units).
  */
-async function cancel(row, { actorId, reason, by }, transaction) {
-  if (!CANCELLABLE.includes(row.status)) {
+async function cancel(row, { actorId, reason, by, fromLive = false }, transaction) {
+  // `fromLive`: only the room's own "nobody came back to run it" rule cancels a live quiz.
+  if (!CANCELLABLE.includes(row.status) && !(fromLive && row.status === 'live')) {
     throw new LiveQuizError(409, row.status === 'draft' ? 'This quiz is still a draft. Delete it instead.' : 'This quiz can’t be cancelled now.');
   }
   const released = await money.release(row.id, { reason: `cancelled_by_${by}`, title: row.title }, transaction);

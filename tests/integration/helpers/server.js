@@ -76,6 +76,8 @@ function serverEnv() {
     STRIPE_TEST_SECRET_KEY: config.keys.stripeTest,
     STRIPE_WEBHOOK_SECRET: config.keys.stripeWebhookLive,
     STRIPE_TEST_WEBHOOK_SECRET: config.keys.stripeWebhookTest,
+    // The quiz room's video calls and events go to the same local fake (made-up keys).
+    LIVE_QUIZ_STREAM_BASE_FOR_TESTS: config.fakeGatewayUrl,
     MUX_TOKEN_ID: 'placeholder',
     MUX_TOKEN_SECRET: 'placeholder',
     ADMIN_APP_URL: 'http://localhost:3101',
