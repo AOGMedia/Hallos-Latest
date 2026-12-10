@@ -136,6 +136,28 @@ function stripe(req, res, path, body) {
   return send(res, 404, { error: { type: 'invalid_request_error', message: `Fake Stripe has no ${req.method} ${path}` } });
 }
 
+/**
+ * GetStream video, as the quiz room uses it (the quiz module is pointed here by
+ * LIVE_QUIZ_STREAM_BASE_FOR_TESTS). Every call is accepted; custom events sent
+ * into a call can be read back with streamEvents().
+ */
+function getstream(req, res, path, body) {
+  let m;
+  if (req.method === 'POST' && (m = path.match(/^\/api\/v2\/video\/call\/([^/]+)\/([^/]+)$/))) {
+    return send(res, 201, { call: { type: m[1], id: m[2], cid: `${m[1]}:${m[2]}` }, members: [], created: true, duration: '1ms' });
+  }
+  if (req.method === 'POST' && path === '/api/v2/users') {
+    return send(res, 201, { users: Object.fromEntries((Object.values(body.users || {})).map((u) => [u.id, u])), duration: '1ms' });
+  }
+  return send(res, 201, { duration: '1ms' });
+}
+
+/** Quiz events the server sent into calls, oldest first ({ callId, ...event }). */
+const streamEvents = () =>
+  calls
+    .filter((c) => c.gateway === 'getstream' && /\/event$/.test(c.path))
+    .map((c) => ({ callId: c.path.split('/')[6], ...(c.body.custom || {}) }));
+
 let server = null;
 
 async function startFakeGateways() {
@@ -144,8 +166,9 @@ async function startFakeGateways() {
     const url = new URL(req.url, config.fakeGatewayUrl);
     const body = parse(raw, req.headers['content-type']);
     const key = String(req.headers.authorization || '').replace(/^Bearer\s+/i, '');
-    const gateway = url.pathname.startsWith('/v1/') ? 'stripe' : 'paystack';
+    const gateway = url.pathname.startsWith('/api/v2/') ? 'getstream' : url.pathname.startsWith('/v1/') ? 'stripe' : 'paystack';
     calls.push({ gateway, method: req.method, path: url.pathname, query: Object.fromEntries(url.searchParams), body, key });
+    if (gateway === 'getstream') return getstream(req, res, url.pathname, body);
     return gateway === 'stripe' ? stripe(req, res, url.pathname, body) : paystack(req, res, url.pathname, body, req.url);
   });
   await new Promise((resolve, reject) => {
@@ -230,6 +253,7 @@ module.exports = {
   behaviour,
   markPaid,
   openedCheckout,
+  streamEvents,
   reference,
   paystackWebhook,
   stripeWebhook,
