@@ -318,3 +318,38 @@ describe('review and reward holds', () => {
     expect(await balance(host.id, 'USD')).toBeCloseTo(100, 2);
   });
 });
+
+describe('the card on the quiz classes page', () => {
+  test('the host picks a style; changing it never sends an approved quiz back to review', async () => {
+    await setBalance(host, 100);
+    const created = await as(host).post('/classes', quiz({ poster: { style: 'neon', hideTitle: false } }));
+    expect(created.status).toBe(201);
+    expect(created.body.data.poster).toEqual({ style: 'neon', hideTitle: false });
+    const submitted = await as(host).post(`/classes/${created.body.data.id}/submit`, { version: created.body.data.version });
+    const approved = (await as(reviewer).post(`/admin/classes/${submitted.body.data.id}/approve`)).body.data;
+    expect(approved.status).toBe('open');
+
+    // The public card carries the look, and what prices are counted in (list and page share the card).
+    const card = (await as(host).get(`/public/classes/${approved.id}`)).body.data;
+    expect(card).toMatchObject({ poster: { style: 'neon', hideTitle: false }, pointsShort: config.pointsShort });
+
+    // A new style and "the cover shows the title": still open, no review, hold kept.
+    const restyled = await as(host).put(`/classes/${approved.id}`, { ...quiz({ poster: { style: 'comic', hideTitle: true } }), version: approved.version });
+    expect(restyled.status).toBe(200);
+    expect(restyled.body.data).toMatchObject({ status: 'open', poster: { style: 'comic', hideTitle: true } });
+
+    // A save that doesn't mention the card (an older website) keeps it.
+    const older = await as(host).put(`/classes/${approved.id}`, { ...quiz(), version: restyled.body.data.version });
+    expect(older.body.data).toMatchObject({ status: 'open', poster: { style: 'comic', hideTitle: true } });
+
+    // Back to "Surprise me".
+    const auto = await as(host).put(`/classes/${approved.id}`, { ...quiz({ poster: { style: 'auto', hideTitle: false } }), version: older.body.data.version });
+    expect(auto.body.data.poster).toEqual({ style: 'auto', hideTitle: false });
+  });
+
+  test('only the known styles are accepted', async () => {
+    const res = await as(host).post('/classes', quiz({ poster: { style: 'glitter' } }));
+    expect(res.status).toBe(400);
+    expect(res.body).toMatchObject({ field: 'poster.style' });
+  });
+});

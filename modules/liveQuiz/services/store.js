@@ -22,7 +22,7 @@ const notFound = () => new LiveQuizError(404, 'That quiz class no longer exists.
 
 const SELECT_EPISODE = `
   SELECT e.*, s.host_id, s.title, s.description, s.cover_url, s.kind, s.schedule, s.currency,
-         s.sponsor_name, s.sponsor_logo_url, s.sponsor_url
+         s.sponsor_name, s.sponsor_logo_url, s.sponsor_url, s.poster_style, s.poster_hide_title
     FROM live_quiz_episodes e
     JOIN live_quiz_shows s ON s.id = e.show_id`;
 
@@ -46,12 +46,16 @@ async function loadChildren(row, transaction) {
 
 const num = (value) => (value == null ? 0 : Number(value));
 
+/** The card's look from a row with the show's poster columns. */
+const posterOf = (row) => ({ style: row.poster_style || 'auto', hideTitle: Boolean(row.poster_hide_title) });
+
 /** The stored quiz in the same shape cleanDraft returns, for rule checks and comparisons. */
 function toDraft(row, { teams, questions, rewards }) {
   return {
     title: row.title,
     description: row.description,
     coverUrl: row.cover_url,
+    poster: posterOf(row),
     kind: row.kind,
     currency: row.currency,
     sponsor: row.sponsor_name ? { name: row.sponsor_name, logoUrl: row.sponsor_logo_url, url: row.sponsor_url } : null,
@@ -153,7 +157,10 @@ async function writeDraft(row, draft, transaction) {
   await run(
     `UPDATE live_quiz_shows
         SET title = :title, description = :description, cover_url = :coverUrl, kind = :kind, currency = :currency,
-            sponsor_name = :sponsorName, sponsor_logo_url = :sponsorLogoUrl, sponsor_url = :sponsorUrl, updated_at = NOW()
+            sponsor_name = :sponsorName, sponsor_logo_url = :sponsorLogoUrl, sponsor_url = :sponsorUrl,
+            poster_style = CASE WHEN :posterGiven THEN :posterStyle ELSE poster_style END,
+            poster_hide_title = CASE WHEN :posterGiven THEN :posterHideTitle ELSE poster_hide_title END,
+            updated_at = NOW()
       WHERE id = :showId`,
     {
       showId: row.show_id,
@@ -165,6 +172,10 @@ async function writeDraft(row, draft, transaction) {
       sponsorName: draft.sponsor?.name ?? null,
       sponsorLogoUrl: draft.sponsor?.logoUrl ?? null,
       sponsorUrl: draft.sponsor?.url ?? null,
+      // Saves that don't mention the card (older builds) keep the stored look.
+      posterGiven: Boolean(draft.poster),
+      posterStyle: draft.poster && draft.poster.style !== 'auto' ? draft.poster.style : null,
+      posterHideTitle: Boolean(draft.poster?.hideTitle),
     },
     transaction
   );
@@ -318,6 +329,6 @@ const SUMMARY_COLUMNS = `
      FROM live_quiz_rewards r WHERE r.episode_id = e.id) AS reward_points`;
 
 module.exports = {
-  select, run, assertReady, notFound, loadEpisode, loadChildren, toDraft, toApi, toSummary,
+  select, run, assertReady, notFound, loadEpisode, loadChildren, posterOf, toDraft, toApi, toSummary,
   createShow, writeDraft, setStatus, logActivity, activityOf, SUMMARY_COLUMNS,
 };

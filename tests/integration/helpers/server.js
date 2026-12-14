@@ -78,6 +78,10 @@ function serverEnv() {
     STRIPE_TEST_WEBHOOK_SECRET: config.keys.stripeWebhookTest,
     // The quiz room's video calls and events go to the same local fake (made-up keys).
     LIVE_QUIZ_STREAM_BASE_FOR_TESTS: config.fakeGatewayUrl,
+    // That fake is down between test files, so events sent then fail for real and
+    // can raise the video trouble alert. A short watch window keeps that from
+    // muting the alert for the GetStream test minutes later.
+    LIVE_QUIZ_TROUBLE_WINDOW_MS_FOR_TESTS: '60000',
     MUX_TOKEN_ID: 'placeholder',
     MUX_TOKEN_SECRET: 'placeholder',
     ADMIN_APP_URL: 'http://localhost:3101',

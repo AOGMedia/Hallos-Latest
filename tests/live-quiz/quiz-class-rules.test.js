@@ -242,3 +242,31 @@ describe('reasons and badges', () => {
     expect(initials('  ')).toBe('?');
   });
 });
+
+describe('the card style', () => {
+  const { cleanPoster, needsReview: changed } = require('../../modules/liveQuiz/rules/quizClass');
+
+  test('left out (an older website) means "keep what is stored"', () => {
+    expect(cleanPoster(undefined)).toBeUndefined();
+  });
+
+  test('null resets to "Surprise me"; hideTitle is only true when it says so', () => {
+    expect(cleanPoster(null)).toEqual({ style: 'auto', hideTitle: false });
+    expect(cleanPoster({ style: 'neon' })).toEqual({ style: 'neon', hideTitle: false });
+    expect(cleanPoster({ style: 'comic', hideTitle: 'yes' })).toEqual({ style: 'comic', hideTitle: false });
+    expect(cleanPoster({ style: 'sports', hideTitle: true })).toEqual({ style: 'sports', hideTitle: true });
+  });
+
+  test('unknown styles and odd values are refused', () => {
+    expect(() => cleanPoster({ style: 'glitter' })).toThrow(expect.objectContaining({ status: 400, field: 'poster.style' }));
+    expect(() => cleanPoster('neon')).toThrow(expect.objectContaining({ status: 400, field: 'poster' }));
+  });
+
+  test('changing only the style is not a change that needs review', () => {
+    const base = {
+      title: 'Quiz', description: '', coverUrl: null, kind: 'standard', currency: 'NGN', sponsor: null, pricePoints: 0,
+      points: { easy: 10, medium: 20, hard: 30 }, answerSeconds: 10, turnMode: false, rewards: { positions: [1] }, teams: [], questions: [],
+    };
+    expect(changed({ ...base, poster: { style: 'auto', hideTitle: false } }, { ...base, poster: { style: 'neon', hideTitle: true } })).toBe(false);
+  });
+});
