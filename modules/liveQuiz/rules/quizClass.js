@@ -101,12 +101,29 @@ const parseDate = (value, field) => {
  * prizePositionsMax, teamsMax, contestantsMax, liveMaxMinutes, pointsMax,
  * points { easy, medium, hard }, answerSeconds.
  */
+/** The card styles a host can pick ("auto": we pick one from the quiz id). */
+const POSTER_STYLES = ['auto', 'bubble', 'arcade', 'sports', 'neon', 'comic'];
+
+/**
+ * The card's look, or undefined when the save doesn't mention it (older
+ * website builds), so the stored choice is kept.
+ */
+function cleanPoster(value) {
+  if (value === undefined) return undefined;
+  if (value === null) return { style: 'auto', hideTitle: false };
+  if (typeof value !== 'object') throw bad('poster', 'Pick a card style.');
+  const style = value.style == null ? 'auto' : value.style;
+  if (!POSTER_STYLES.includes(style)) throw bad('poster.style', 'Pick one of the card styles.');
+  return { style, hideTitle: value.hideTitle === true };
+}
+
 function cleanDraft(input, limits) {
   const body = input && typeof input === 'object' ? input : {};
 
   const title = plainText(body.title, 'title', TEXT.titleMax, 'title');
   const description = plainText(body.description, 'description', TEXT.descriptionMax, 'description', { multiline: true });
   const coverUrl = optionalUrl(body.coverUrl, 'coverUrl', 'cover picture', { allowUpload: true });
+  const poster = cleanPoster(body.poster);
 
   const kind = body.kind == null ? 'standard' : body.kind;
   if (!KINDS.includes(kind)) throw bad('kind', 'Choose a standard quiz or a competition.');
@@ -165,7 +182,7 @@ function cleanDraft(input, limits) {
   const rewards = cleanRewards(body.rewards, limits);
 
   return {
-    title, description, coverUrl, kind, currency, sponsor,
+    title, description, coverUrl, ...(poster ? { poster } : {}), kind, currency, sponsor,
     startsAt, durationMinutes, maxContestants, pricePoints,
     points, answerSeconds, turnMode, teams, questions, rewards,
   };
@@ -298,9 +315,10 @@ function assertSubmittable(draft, limits, now) {
 
 /**
  * Whether a change to an approved quiz needs another review. Only the time,
- * length and contestant limit can change without one; anything people see or
- * that changes the money (questions, rewards, price, teams, title, cover,
- * sponsor) is reviewed again.
+ * length and contestant limit (and the card style, which only changes how the
+ * card looks) can change without one; anything people see or that changes the
+ * money (questions, rewards, price, teams, title, cover, sponsor) is reviewed
+ * again.
  */
 function needsReview(before, after) {
   const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
@@ -328,5 +346,5 @@ function cleanReason(value, { required = true, field = 'reason' } = {}) {
 
 module.exports = {
   KINDS, CURRENCIES, STATUSES, FREE_EDIT, APPROVED, FINAL, TEXT,
-  cleanDraft, cleanReason, cleanRewards, submitProblems, assertSubmittable, rewardPoints, pointsToMinor, needsReview, initials, isHttpsUrl,
+  POSTER_STYLES, cleanPoster, cleanDraft, cleanReason, cleanRewards, submitProblems, assertSubmittable, rewardPoints, pointsToMinor, needsReview, initials, isHttpsUrl,
 };

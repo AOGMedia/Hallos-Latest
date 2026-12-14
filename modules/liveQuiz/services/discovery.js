@@ -25,7 +25,7 @@ const PUBLIC_STATUSES = ['open', 'live', 'ended', 'cancelled'];
 
 const COLUMNS = `
   e.id, e.status, e.starts_at, e.duration_minutes, e.max_contestants, e.price_points, e.number, s.schedule,
-  s.id AS show_id, s.title, s.description, s.cover_url, s.kind, s.currency, s.sponsor_name, s.sponsor_logo_url, s.sponsor_url,
+  s.id AS show_id, s.title, s.description, s.cover_url, s.poster_style, s.poster_hide_title, s.kind, s.currency, s.sponsor_name, s.sponsor_logo_url, s.sponsor_url,
   s.host_id, u.firstname AS host_firstname, u.lastname AS host_lastname, u.social_links AS host_social_links,
   (SELECT COUNT(*)::int FROM live_quiz_registrations r WHERE r.episode_id = e.id AND r.status = 'confirmed') AS registered,
   (SELECT COUNT(*)::int FROM live_quiz_episode_questions q WHERE q.episode_id = e.id) AS question_count,
@@ -59,6 +59,7 @@ function toCard(row) {
     status: row.status,
     title: row.title,
     coverUrl: row.cover_url,
+    poster: { style: row.poster_style || 'auto', hideTitle: Boolean(row.poster_hide_title) },
     kind: row.kind,
     currency: row.currency,
     startsAt: row.starts_at,
@@ -74,6 +75,8 @@ function toCard(row) {
       avatarUrl: avatarUrlOf({ socialLinks: row.host_social_links }),
     },
     sponsor: row.sponsor_name ? { name: row.sponsor_name, logoUrl: row.sponsor_logo_url, url: row.sponsor_url } : null,
+    // What prices and prizes are counted in (e.g. "MP" for Morgan Points).
+    pointsShort: setting('currency_short'),
     // Part of a repeating show: which episode, and where the whole show is.
     series: row.schedule === 'series' ? { showId: row.show_id, episode: Number(row.number) } : null,
   };

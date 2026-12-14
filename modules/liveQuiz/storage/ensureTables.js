@@ -232,6 +232,13 @@ const STATEMENTS = [
   // At most one paid (held) payment per registration: a second one is refunded.
   "CREATE UNIQUE INDEX IF NOT EXISTS live_quiz_payments_one_paid ON live_quiz_payments (registration_id) WHERE status = 'paid'",
 
+  // ---- Poster cards ----
+  // How the show's card looks on the quiz classes page: one of the title
+  // styles (NULL = we pick one from the id), and whether the cover picture
+  // already shows the title (so the card doesn't print it again).
+  'ALTER TABLE live_quiz_shows ADD COLUMN IF NOT EXISTS poster_style VARCHAR(12)',
+  'ALTER TABLE live_quiz_shows ADD COLUMN IF NOT EXISTS poster_hide_title BOOLEAN NOT NULL DEFAULT FALSE',
+
   // ---- Step 4: the quiz room ----
   // Live state on the episode: its video call, when it went live and ended,
   // pauses, the host's last ping, the room's chat settings, and the event counter

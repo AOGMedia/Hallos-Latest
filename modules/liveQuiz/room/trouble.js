@@ -56,9 +56,15 @@ function details(failures, account, windowMs) {
   return { title: 'Quiz rooms are having trouble with live video', lines };
 }
 
+// Tests share one server across files whose fake GetStream comes and goes, so
+// they can shorten the window (honoured only when NODE_ENV=test).
+const testWindowMs = () =>
+  process.env.NODE_ENV === 'test' ? Number(process.env.LIVE_QUIZ_TROUBLE_WINDOW_MS_FOR_TESTS) || 0 : 0;
+
 const watch = createWatch({
   notify: (key, d) => require('../../../services/staffAlertService').notify(key, d),
   account: () => require('./video').accountName(),
+  windowMs: testWindowMs() || WINDOW_MS,
 });
 
 module.exports = { WINDOW_MS, THRESHOLD, createWatch, details, record: watch.record };
