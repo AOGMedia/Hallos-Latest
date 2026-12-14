@@ -13,6 +13,7 @@ exports.config = handle(async (req) => ({ ...publicConfig(), canHost: await canH
 exports.listMine = handle((req) => classes.listMine(req.user, req.query), 'Listing my quiz classes');
 exports.create = handle((req) => classes.create(req.user, req.body), 'Creating a quiz class', { status: 201 });
 exports.get = handle((req) => classes.get(req.user, req.params.id), 'Reading a quiz class');
+exports.addEpisodes = handle((req) => require('../services/series').addEpisodes(req.user, req.params.id, req.body ?? {}), 'Adding episodes');
 exports.save = handle((req) => classes.save(req.user, req.params.id, req.body), 'Saving a quiz class');
 exports.remove = handle((req) => classes.remove(req.user, req.params.id), 'Deleting a quiz class');
 exports.submit = handle((req) => classes.submit(req.user, req.params.id, req.body ?? {}), 'Submitting a quiz class');

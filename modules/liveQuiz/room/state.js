@@ -99,10 +99,36 @@ async function snapshot(row, { userId, role, member }) {
   };
 }
 
+/**
+ * What the quiz paid: 'none' (it had no rewards), 'pending' (paying out now)
+ * or 'paid', with each winner's total. `mine` is the caller's; the host also
+ * gets `host` (unused rewards back and their share of the entry fees).
+ */
+async function prizesFor(row, userId) {
+  const store = require('../services/store');
+  const [[{ count }], paid] = await Promise.all([
+    store.select('SELECT COUNT(*)::int AS count FROM live_quiz_rewards WHERE episode_id = :id', { id: row.id }),
+    require('../services/payouts').resultsOf(row.id),
+  ]);
+  const isHost = Number(row.host_id) === Number(userId);
+  // Nothing to pay this person about: no rewards, and (for the host) no entry fees either.
+  const involvesMoney = count > 0 || (isHost && Number(row.price_points) > 0);
+  if (!involvesMoney) return { status: 'none', winners: [], mine: null };
+  const winners = paid.winners.map(({ userId: id, amount, points, currency }) => ({ userId: id, amount, points, currency }));
+  return {
+    status: paid.status,
+    currency: paid.summary?.currency ?? row.currency,
+    winners,
+    mine: paid.winners.find((w) => Number(w.userId) === Number(userId)) ?? null,
+    ...(isHost ? { host: paid.host, summary: paid.summary } : {}),
+  };
+}
+
 /** Results once the quiz has ended: the podium, everyone's standing and the teams. */
 async function results(row, userId) {
-  const [board, progress] = await Promise.all([leaderboard(row, userId), data.progress(row.id)]);
+  const [board, progress, prizes] = await Promise.all([leaderboard(row, userId), data.progress(row.id), prizesFor(row, userId)]);
   return {
+    prizes,
     id: row.id,
     title: row.title,
     status: row.status,

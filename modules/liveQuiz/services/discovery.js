@@ -24,7 +24,7 @@ async function canSee(user) {
 const PUBLIC_STATUSES = ['open', 'live', 'ended', 'cancelled'];
 
 const COLUMNS = `
-  e.id, e.status, e.starts_at, e.duration_minutes, e.max_contestants, e.price_points,
+  e.id, e.status, e.starts_at, e.duration_minutes, e.max_contestants, e.price_points, e.number, s.schedule,
   s.id AS show_id, s.title, s.description, s.cover_url, s.kind, s.currency, s.sponsor_name, s.sponsor_logo_url, s.sponsor_url,
   s.host_id, u.firstname AS host_firstname, u.lastname AS host_lastname, u.social_links AS host_social_links,
   (SELECT COUNT(*)::int FROM live_quiz_registrations r WHERE r.episode_id = e.id AND r.status = 'confirmed') AS registered,
@@ -74,6 +74,8 @@ function toCard(row) {
       avatarUrl: avatarUrlOf({ socialLinks: row.host_social_links }),
     },
     sponsor: row.sponsor_name ? { name: row.sponsor_name, logoUrl: row.sponsor_logo_url, url: row.sponsor_url } : null,
+    // Part of a repeating show: which episode, and where the whole show is.
+    series: row.schedule === 'series' ? { showId: row.show_id, episode: Number(row.number) } : null,
   };
 }
 
@@ -141,9 +143,71 @@ async function detail(user, id, { team } = {}) {
   };
 }
 
+/**
+ * A repeating show's page (step 6): every public episode, the season
+ * leaderboard, and what joining every upcoming episode at once would cost.
+ */
+async function show(user, showId) {
+  store.assertReady();
+  if (!isUuid(showId)) throw store.notFound();
+  const episodes = await store.select(`SELECT ${COLUMNS} ${FROM} WHERE e.show_id = :showId ORDER BY e.starts_at ASC NULLS LAST, e.number`, { showId });
+  if (!episodes.length) throw store.notFound();
+  const first = episodes[0];
+  const isHost = Boolean(user && first.host_id === user.id);
+  const visible = episodes.filter((e) => PUBLIC_STATUSES.includes(e.status) && e.status !== 'cancelled');
+  if (!isHost && (!visible.length || !(await canSee(user)))) throw store.notFound();
+
+  const ids = visible.map((e) => e.id);
+  const [mine, teams, season] = await Promise.all([
+    user && ids.length
+      ? store.select(
+          "SELECT episode_id FROM live_quiz_registrations WHERE user_id = :userId AND status = 'confirmed' AND episode_id IN (:ids)",
+          { userId: user.id, ids }
+        )
+      : [],
+    first.kind === 'competition'
+      ? store.select('SELECT id, name, badge, colour, cap FROM live_quiz_teams WHERE show_id = :showId ORDER BY position', { showId })
+      : [],
+    require('./series').season(showId, user?.id ?? null),
+  ]);
+  const joined = new Set(mine.map((m) => m.episode_id));
+  const now = Date.now();
+  const upcoming = visible.filter((e) => e.status === 'open' && e.starts_at && new Date(e.starts_at).getTime() > now);
+  const toJoin = upcoming.filter((e) => !joined.has(e.id) && num(e.registered) < e.max_contestants);
+  const pricePoints = toJoin.reduce((sum, e) => sum + num(e.price_points), 0);
+
+  return {
+    id: showId,
+    title: first.title,
+    description: first.description,
+    coverUrl: first.cover_url,
+    kind: first.kind,
+    currency: first.currency,
+    host: toCard(first).host,
+    sponsor: toCard(first).sponsor,
+    teams: teams.map((t) => ({ id: t.id, name: t.name, badge: t.badge, colour: t.colour, cap: t.cap })),
+    episodes: visible.map((e) => ({
+      ...toCard(e),
+      number: Number(e.number),
+      registeredByMe: joined.has(e.id),
+      fees: num(e.price_points) > 0 ? feesFor(e.price_points) : null,
+    })),
+    season,
+    // "Join every upcoming episode": how many, and the total in each currency (null when all free).
+    joinAll: {
+      count: toJoin.length,
+      pricePoints,
+      fees: pricePoints > 0 ? Object.fromEntries(CURRENCIES.map((c) => [c, { amount: toJoin.reduce((s, e) => s + feeFor(e.price_points, minorPerPoint(c)), 0) / 100 }])) : null,
+    },
+    pointsName: setting('currency_name'),
+    pointsShort: setting('currency_short'),
+    isHost,
+  };
+}
+
 /** For signed-in routes: 403 while quiz classes aren't open to this person. */
 async function assertCanSee(user) {
   if (!(await canSee(user))) throw new LiveQuizError(403, 'Quiz classes aren’t open yet. Check back soon.');
 }
 
-module.exports = { list, detail, canSee, assertCanSee };
+module.exports = { list, detail, show, canSee, assertCanSee };

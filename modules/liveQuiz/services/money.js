@@ -155,4 +155,11 @@ async function balanceOf(userId, currency) {
   return wallet ? Number(wallet.balance_available) / 100 : 0;
 }
 
-module.exports = { hold, release, holdOf, balanceOf, debit, credit };
+/** Marks the hold paid out (caller holds its lock). `reference`: the leftover's ledger ref, if any. */
+const markPaid = (escrowId, reference, transaction) =>
+  sequelize.query("UPDATE live_quiz_escrow SET status = 'paid', release_reference = :reference, settled_at = NOW() WHERE id = :escrowId AND status = 'held'", {
+    replacements: { escrowId, reference: reference ?? null },
+    transaction,
+  });
+
+module.exports = { hold, release, holdOf, balanceOf, debit, credit, currentHold, markPaid };

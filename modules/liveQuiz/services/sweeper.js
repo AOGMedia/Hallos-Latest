@@ -69,6 +69,12 @@ async function sweep() {
     if (isReady()) await require('./registrationJobs').runAll();
   } catch (error) {
     console.error('[LiveQuiz] Registration jobs failed:', error.message);
+  }
+  try {
+    // Ended quizzes whose payout hasn't gone through yet.
+    if (isReady()) await require('./payouts').settleDue();
+  } catch (error) {
+    console.error('[LiveQuiz] Payout sweep failed:', error.message);
   } finally {
     running = false;
   }
@@ -78,6 +84,8 @@ async function sweep() {
 function startSweeper() {
   const cron = require('node-cron');
   cron.schedule('* * * * *', sweep);
+  // The money check, daily at 03:15 (read-only; see services/moneyCheck.js).
+  cron.schedule('15 3 * * *', () => require('./moneyCheck').daily());
   console.log('✅ Quiz class sweeper scheduled');
 }
 

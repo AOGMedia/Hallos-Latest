@@ -39,6 +39,13 @@ const ALERTS = {
     path: '/payouts',
     action: 'Open payouts',
   },
+  'livequiz.money_check': {
+    label: 'The quiz money check finds a problem',
+    description: 'Once a day we check every quiz class’s held rewards, payouts and entry fees add up.',
+    permission: 'livequiz.manage',
+    path: '/quiz-classes?tab=live',
+    action: 'Open quiz classes',
+  },
 };
 
 const select = (sql, replacements) => sequelize.query(sql, { replacements, type: QueryTypes.SELECT });

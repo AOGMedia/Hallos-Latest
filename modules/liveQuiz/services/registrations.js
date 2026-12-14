@@ -85,86 +85,98 @@ async function register(user, episodeId, body) {
   store.assertReady();
   const outcome = await sequelize.transaction(async (transaction) => {
     const row = await store.loadEpisode(episodeId, { transaction, lock: true });
-    const { teams } = await store.loadChildren(row, transaction);
-    const input = rules.cleanRegisterInput(body, { pricePoints: row.price_points });
-    const team = pickTeam(row, teams, input);
-
-    const existing = await lockedRegistration(row.id, user.id, transaction);
-    if (existing?.status === 'confirmed') throw conflict('You’re already registered for this quiz.', { field: 'registration' });
-
-    const { confirmed, teamConfirmed } = await counts(row.id, team?.id, transaction);
-    const block = rules.registrationBlock({ episode: episodeFacts(row), userId: user.id, confirmed, team, teamConfirmed, now: new Date() });
-    if (block) throw conflict(block);
-
-    const registrationId = existing?.id ?? uuidv4();
-    if (existing) {
-      await run(
-        "UPDATE live_quiz_registrations SET team_id = :teamId, method = :method, status = 'pending', cancelled_at = NULL WHERE id = :id",
-        { id: existing.id, teamId: team?.id ?? null, method: input.method },
-        transaction
-      );
-    } else {
-      await run(
-        `INSERT INTO live_quiz_registrations (id, episode_id, user_id, team_id, status, method)
-         VALUES (:id, :episodeId, :userId, :teamId, 'pending', :method)`,
-        { id: registrationId, episodeId: row.id, userId: user.id, teamId: team?.id ?? null, method: input.method },
-        transaction
-      );
-    }
-
-    if (input.method === 'free') {
-      await confirm(registrationId, { method: 'free' }, transaction);
-      await store.logActivity(row.id, user.id, 'registered', { method: 'free' }, transaction);
-      return { status: 'confirmed', row };
-    }
-
-    const rate = minorPerPoint(input.currency);
-    const amountMinor = rules.feeFor(row.price_points, rate);
-    const paymentId = uuidv4();
-    const base = {
-      id: paymentId,
-      registrationId,
-      episodeId: row.id,
-      userId: user.id,
-      amountMinor,
-      currency: input.currency,
-      pricePoints: Number(row.price_points),
-      minorPerPoint: rate,
-    };
-
-    if (input.method === 'wallet') {
-      const reference = `LQREG-${paymentId}`;
-      const paid = await money.debit(
-        {
-          userId: user.id,
-          currency: input.currency,
-          amountMinor,
-          reference,
-          description: `Quiz class entry: ${row.title}`,
-          metadata: { kind: 'live_quiz_registration', episodeId: row.id, registrationId, paymentId },
-        },
-        transaction
-      );
-      if (!paid.ok) {
-        throw new LiveQuizError(402, 'Your wallet doesn’t have enough for the entry fee. Top up or pay by card.', {
-          details: { currency: input.currency, amount: amountMinor / 100, balance: paid.balanceMinor / 100, shortfall: paid.shortfallMinor / 100 },
-        });
-      }
-      await insertPayment({ ...base, method: 'wallet', gateway: null, reference, status: 'paid' }, transaction);
-      await confirm(registrationId, { method: 'wallet' }, transaction);
-      await store.logActivity(row.id, user.id, 'registered', { method: 'wallet', amount: amountMinor / 100, currency: input.currency }, transaction);
-      return { status: 'confirmed', row };
-    }
-
-    const problem = rules.cardProblem({ currency: input.currency, amountMinor });
-    if (problem) throw new LiveQuizError(400, problem, { field: 'method' });
-    const gateway = rules.gatewayFor(input.currency);
-    // Stripe chooses its own reference (the session id); it replaces this one once known.
-    const reference = gateway === 'paystack' ? `LQR-${paymentId}` : `LQS-${paymentId}`;
-    await insertPayment({ ...base, method: 'card', gateway, reference, status: 'initiated' }, transaction);
-    return { status: 'checkout', row, payment: { ...base, gateway } };
+    return enrol(user, row, body, transaction);
   });
+  return afterEnrol(user, episodeId, outcome);
+}
 
+/**
+ * Registers `user` for one locked episode, inside the caller's transaction.
+ * Returns { status: 'confirmed', row } or { status: 'checkout', row, payment }.
+ */
+async function enrol(user, row, body, transaction) {
+  const { teams } = await store.loadChildren(row, transaction);
+  const input = rules.cleanRegisterInput(body, { pricePoints: row.price_points });
+  const team = pickTeam(row, teams, input);
+
+  const existing = await lockedRegistration(row.id, user.id, transaction);
+  if (existing?.status === 'confirmed') throw conflict('You’re already registered for this quiz.', { field: 'registration' });
+
+  const { confirmed, teamConfirmed } = await counts(row.id, team?.id, transaction);
+  const block = rules.registrationBlock({ episode: episodeFacts(row), userId: user.id, confirmed, team, teamConfirmed, now: new Date() });
+  if (block) throw conflict(block);
+
+  const registrationId = existing?.id ?? uuidv4();
+  if (existing) {
+    await run(
+      "UPDATE live_quiz_registrations SET team_id = :teamId, method = :method, status = 'pending', cancelled_at = NULL WHERE id = :id",
+      { id: existing.id, teamId: team?.id ?? null, method: input.method },
+      transaction
+    );
+  } else {
+    await run(
+      `INSERT INTO live_quiz_registrations (id, episode_id, user_id, team_id, status, method)
+       VALUES (:id, :episodeId, :userId, :teamId, 'pending', :method)`,
+      { id: registrationId, episodeId: row.id, userId: user.id, teamId: team?.id ?? null, method: input.method },
+      transaction
+    );
+  }
+
+  if (input.method === 'free') {
+    await confirm(registrationId, { method: 'free' }, transaction);
+    await store.logActivity(row.id, user.id, 'registered', { method: 'free' }, transaction);
+    return { status: 'confirmed', row };
+  }
+
+  const rate = minorPerPoint(input.currency);
+  const amountMinor = rules.feeFor(row.price_points, rate);
+  const paymentId = uuidv4();
+  const base = {
+    id: paymentId,
+    registrationId,
+    episodeId: row.id,
+    userId: user.id,
+    amountMinor,
+    currency: input.currency,
+    pricePoints: Number(row.price_points),
+    minorPerPoint: rate,
+  };
+
+  if (input.method === 'wallet') {
+    const reference = `LQREG-${paymentId}`;
+    const paid = await money.debit(
+      {
+        userId: user.id,
+        currency: input.currency,
+        amountMinor,
+        reference,
+        description: `Quiz class entry: ${row.title}`,
+        metadata: { kind: 'live_quiz_registration', episodeId: row.id, registrationId, paymentId },
+      },
+      transaction
+    );
+    if (!paid.ok) {
+      throw new LiveQuizError(402, 'Your wallet doesn’t have enough for the entry fee. Top up or pay by card.', {
+        details: { currency: input.currency, amount: amountMinor / 100, balance: paid.balanceMinor / 100, shortfall: paid.shortfallMinor / 100 },
+      });
+    }
+    await insertPayment({ ...base, method: 'wallet', gateway: null, reference, status: 'paid' }, transaction);
+    await confirm(registrationId, { method: 'wallet' }, transaction);
+    await store.logActivity(row.id, user.id, 'registered', { method: 'wallet', amount: amountMinor / 100, currency: input.currency }, transaction);
+    return { status: 'confirmed', row };
+  }
+
+  const problem = rules.cardProblem({ currency: input.currency, amountMinor });
+  if (problem) throw new LiveQuizError(400, problem, { field: 'method' });
+  const gateway = rules.gatewayFor(input.currency);
+  // Stripe chooses its own reference (the session id); it replaces this one once known.
+  const reference = gateway === 'paystack' ? `LQR-${paymentId}` : `LQS-${paymentId}`;
+  await insertPayment({ ...base, method: 'card', gateway, reference, status: 'initiated' }, transaction);
+  return { status: 'checkout', row, payment: { ...base, gateway } };
+}
+
+/** After the commit: emails for a confirmed place, or open the card checkout. */
+async function afterEnrol(user, episodeId, outcome) {
   if (outcome.status === 'confirmed') {
     afterRegistered(user.id, outcome.row);
     return { status: 'confirmed', registration: await mine(user, episodeId) };
@@ -480,4 +492,73 @@ function afterRegistered(userId, row) {
   require('../notify').tellContestant(userId, row.id, 'registered', { title: row.title, startsAt: row.starts_at });
 }
 
-module.exports = { register, settleCard, handleGatewayPayment, verify, mine, listMine, leave, cancelAll, contestants, summaryOf, toRegistration };
+/**
+ * Registers `user` for every upcoming episode of a show in one go (step 6).
+ * Free episodes are free; paid ones come out of the wallet, all in one
+ * transaction: either every fee is paid or none is. Episodes already joined,
+ * full or closed are skipped and listed. Cards aren't offered here (one
+ * checkout per episode would be a poor experience); the page says so.
+ * Returns { registered: [...], skipped: [{ id, number, reason }], charged }.
+ */
+async function registerAll(user, showId, body) {
+  store.assertReady();
+  if (!isUuid(showId)) throw store.notFound();
+  const input = body && typeof body === 'object' ? body : {};
+  if (input.method === 'card') {
+    throw new LiveQuizError(400, 'To join every episode at once, pay from your wallet. Or register for each episode on its own.', { field: 'method' });
+  }
+  const currency = input.currency ?? null;
+
+  const outcome = await sequelize.transaction(async (transaction) => {
+    // Locked in a fixed order (by id), so two people doing this at once can't deadlock.
+    const ids = await select(
+      "SELECT id FROM live_quiz_episodes WHERE show_id = :showId AND status = 'open' AND starts_at > NOW() ORDER BY id",
+      { showId },
+      transaction
+    );
+    if (!ids.length) throw new LiveQuizError(409, 'There are no upcoming episodes to join right now.');
+    const registered = [];
+    const skipped = [];
+    let chargedMinor = 0;
+    for (const { id } of ids) {
+      const row = await store.loadEpisode(id, { transaction, lock: true });
+      const paid = Number(row.price_points) > 0;
+      try {
+        await enrol(user, row, { ...input, method: paid ? 'wallet' : 'free', currency }, transaction);
+        registered.push(row);
+        if (paid) chargedMinor += rules.feeFor(row.price_points, minorPerPoint(currency));
+      } catch (error) {
+        // Already in, full or closed: checked before anything was written, so skip it.
+        if (error instanceof LiveQuizError && error.status === 409) {
+          skipped.push({ id: row.id, number: row.number, startsAt: row.starts_at, reason: error.message });
+          continue;
+        }
+        if (error instanceof LiveQuizError && error.status === 402) {
+          // Nothing is kept: say what every remaining episode would cost.
+          const rest = (await Promise.all(ids.map(({ id: other }) => store.loadEpisode(other, { transaction }))))
+            .filter((e) => !skipped.some((s) => s.id === e.id))
+            .reduce((sum, e) => sum + rules.feeFor(e.price_points, minorPerPoint(currency)), 0);
+          const balance = Number(error.details?.balance ?? 0) * 100 + chargedMinor;
+          throw new LiveQuizError(402, 'Your wallet doesn’t have enough for every episode. Top up, or register for each episode on its own.', {
+            details: { currency, amount: rest / 100, balance: balance / 100, shortfall: Math.max(0, rest - balance) / 100 },
+          });
+        }
+        throw error;
+      }
+    }
+    if (!registered.length) {
+      const reasons = [...new Set(skipped.map((s) => s.reason))];
+      throw new LiveQuizError(409, reasons.length === 1 ? reasons[0] : 'You’re already in every upcoming episode you can join.');
+    }
+    return { registered, skipped, chargedMinor };
+  });
+
+  for (const row of outcome.registered) afterRegistered(user.id, row);
+  return {
+    registered: outcome.registered.map((r) => ({ id: r.id, number: r.number, startsAt: r.starts_at })),
+    skipped: outcome.skipped,
+    charged: outcome.chargedMinor > 0 ? { amount: outcome.chargedMinor / 100, currency } : null,
+  };
+}
+
+module.exports = { register, registerAll, settleCard, handleGatewayPayment, verify, mine, listMine, leave, cancelAll, contestants, summaryOf, toRegistration };

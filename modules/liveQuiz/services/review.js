@@ -87,7 +87,7 @@ async function detail(id) {
   const children = await store.loadChildren(row);
   const cost = costOf(row, children);
   const registrations = require('./registrations');
-  const [hold, balance, host, activity, signups, contestants, refunds] = await Promise.all([
+  const [hold, balance, host, activity, signups, contestants, refunds, payout, series] = await Promise.all([
     money.holdOf(row.id),
     money.balanceOf(row.host_id, row.currency),
     hostProfile(row.host_id),
@@ -95,10 +95,15 @@ async function detail(id) {
     registrations.summaryOf(row.id),
     registrations.contestants(row.id),
     require('./refunds').listForEpisode(row.id),
+    require('./payouts').forStaff(row.id),
+    require('./series').seriesOf(row),
   ]);
   return store.toApi(row, children, {
+    // A series: which episode, and whether the shared details were approved with an earlier one.
+    series: series.isSeries ? { number: series.number, episodes: series.episodes.length, sharedApproved: series.sharedLocked } : null,
     rewardCost: { amount: cost.amountMinor / 100, currency: cost.currency },
     hold,
+    payout,
     walletBalance: { amount: balance, currency: row.currency },
     host,
     activity,

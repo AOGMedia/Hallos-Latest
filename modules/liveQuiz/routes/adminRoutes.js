@@ -37,6 +37,13 @@ router.post('/classes/:id/approve', review, admin.approveClass);
 router.post('/classes/:id/request-changes', review, admin.requestClassChanges);
 router.post('/classes/:id/reject', review, admin.rejectClass);
 router.post('/classes/:id/cancel', oversee, admin.cancelClass);
+// Live now: quizzes in progress, and payouts that didn't go through.
+router.get('/live', view, admin.liveNow);
+router.post('/classes/:id/end-live', oversee, admin.endLive);
+router.post('/classes/:id/cancel-live', oversee, admin.cancelLive);
+router.post('/classes/:id/retry-payout', oversee, admin.retryPayout);
+// The daily money check, run now (read-only).
+router.post('/money-check', oversee, admin.runMoneyCheck);
 // A card refund the gateway refused: try it again.
 router.post('/payments/:id/retry-refund', oversee, admin.retryRefund);
 

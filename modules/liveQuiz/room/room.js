@@ -148,6 +148,8 @@ async function finishLocked(row, { reason, actorId }, transaction) {
     if (closed) events.emit(row.id, 'round_skipped', { roundId: closed.round.id, correctIndex: closed.question.correct_index });
     events.emit(row.id, 'ended', { reason });
     closeCallLater(row);
+    // Pay out now; the minute sweep retries if this doesn't go through.
+    require('../services/payouts').settleSoon(row.id);
   });
 }
 

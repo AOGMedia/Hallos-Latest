@@ -11,6 +11,8 @@ const registrations = require('./registrations');
 const checkout = require('./checkout');
 const taxonomy = require('./taxonomy');
 const { costOf, holdAndOpen, cancel, withLockedEpisode, assertVersion } = require('./lifecycle');
+const series = require('./series');
+const seriesRules = require('../rules/series');
 
 /**
  * The host's side of quiz classes: build, save, submit for review, pay the
@@ -26,13 +28,15 @@ function assertOwner(row, user) {
 async function full(row, transaction) {
   const children = await store.loadChildren(row, transaction);
   const cost = costOf(row, children);
-  const [hold, balance, signups] = await Promise.all([
+  const [hold, balance, signups, seriesInfo] = await Promise.all([
     money.holdOf(row.id),
     money.balanceOf(row.host_id, row.currency),
     registrations.summaryOf(row.id),
+    series.seriesOf(row, transaction),
   ]);
   const shared = ['open', 'live'].includes(row.status);
   return store.toApi(row, children, {
+    series: seriesInfo,
     registrations: { confirmed: signups.confirmed },
     // Join links for each team, once contestants can register.
     teamLinks: shared && row.kind === 'competition'
@@ -97,6 +101,18 @@ async function save(user, id, input) {
     assertOwner(row, user);
     assertVersion(row, input?.version, { required: true });
 
+    // A series shares its title, cover, teams and so on. Once any episode is
+    // approved, those were reviewed and people registered for them: they stay.
+    if (row.schedule === 'series' && seriesRules.sharedChanged(store.toDraft(row, children), draft)) {
+      const others = await series.episodesOf(row.show_id, transaction);
+      if (series.sharedLocked(others, row.id)) {
+        throw new LiveQuizError(
+          409,
+          'The title, description, cover, type, currency, sponsor and teams are shared by every episode and are already approved, so they can’t change. You can still change this episode’s date, questions, rewards and price.'
+        );
+      }
+    }
+
     if (rules.FREE_EDIT.includes(row.status)) {
       await store.writeDraft(row, draft, transaction);
       return { event: null };
@@ -160,7 +176,14 @@ async function remove(user, id) {
   return withLockedEpisode(id, async (row, children, transaction) => {
     assertOwner(row, user);
     if (row.status !== 'draft') throw new LiveQuizError(409, 'Only drafts can be deleted. Cancel this quiz instead.');
-    await store.run('DELETE FROM live_quiz_shows WHERE id = :showId', { showId: row.show_id }, transaction);
+    // In a series only this episode goes; the show goes with its last episode.
+    const [{ others }] = await store.select(
+      'SELECT COUNT(*)::int AS others FROM live_quiz_episodes WHERE show_id = :showId AND id <> :id',
+      { showId: row.show_id, id: row.id },
+      transaction
+    );
+    if (others > 0) await store.run('DELETE FROM live_quiz_episodes WHERE id = :id', { id: row.id }, transaction);
+    else await store.run('DELETE FROM live_quiz_shows WHERE id = :showId', { showId: row.show_id }, transaction);
     return { id };
   });
 }
