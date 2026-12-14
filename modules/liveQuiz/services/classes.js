@@ -65,7 +65,7 @@ async function listMine(user, { status } = {}) {
     `SELECT ${store.SUMMARY_COLUMNS}
        FROM live_quiz_episodes e JOIN live_quiz_shows s ON s.id = e.show_id
       WHERE s.host_id = :hostId ${filter}
-      ORDER BY (e.status IN ('draft', 'changes_requested', 'awaiting_funds')) DESC, e.starts_at ASC NULLS LAST, e.updated_at DESC
+      ORDER BY (e.archived_at IS NULL) DESC, (e.status IN ('draft', 'changes_requested', 'awaiting_funds')) DESC, e.starts_at ASC NULLS LAST, e.updated_at DESC
       LIMIT 200`,
     { hostId: user.id, status }
   );
@@ -346,7 +346,48 @@ async function contestantsOf(user, id) {
   return { items: await registrations.contestants(row.id) };
 }
 
+const FINISHED = ['ended', 'cancelled', 'rejected'];
+
+/** Tidies a finished quiz away from the host's list, or brings it back. Nothing is deleted. */
+async function archive(user, id, on) {
+  return withLockedEpisode(id, async (row, children, transaction) => {
+    assertOwner(row, user);
+    if (!FINISHED.includes(row.status)) throw new LiveQuizError(409, 'Only finished quizzes can be archived.');
+    await store.run(`UPDATE live_quiz_episodes SET archived_at = ${on ? 'NOW()' : 'NULL'} WHERE id = :id`, { id: row.id }, transaction);
+    await store.logActivity(row.id, user.id, on ? 'archived' : 'unarchived', {}, transaction);
+  }).then(() => get(user, id));
+}
+
+/**
+ * "Run it again": a new draft quiz copied from this one (look, questions, teams,
+ * rewards), with no date. The original, its results and its money stay as they were.
+ */
+async function runAgain(user, id) {
+  const source = await get(user, id);
+  const { startsAt: _startsAt, ...rest } = source;
+  return create(user, {
+    title: rest.title,
+    description: rest.description,
+    coverUrl: rest.coverUrl,
+    poster: rest.poster,
+    kind: rest.kind,
+    currency: rest.currency,
+    sponsor: rest.sponsor,
+    durationMinutes: rest.durationMinutes,
+    maxContestants: rest.maxContestants,
+    pricePoints: rest.pricePoints,
+    points: rest.points,
+    answerSeconds: rest.answerSeconds,
+    turnMode: rest.turnMode,
+    teams: (rest.teams || []).map(({ id: _id, ...team }) => team),
+    questions: (rest.questions || []).map(({ id: _id, ...question }) => question),
+    rewards: rest.rewards,
+    startsAt: null,
+  });
+}
+
 module.exports = {
+  archive, runAgain,
   get, listMine, create, save, remove, submit, withdraw, fund, cancelByHost, contestantsOf,
   browsePool, poolTaxonomy, pickFromPool, checkImport,
 };

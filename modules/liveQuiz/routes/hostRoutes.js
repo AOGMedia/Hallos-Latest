@@ -31,6 +31,9 @@ router.post('/classes/:id/episodes', host.addEpisodes);
 router.post('/classes/:id/withdraw', host.withdraw);
 router.post('/classes/:id/fund', host.fund);
 router.post('/classes/:id/cancel', host.cancel);
+router.post('/classes/:id/archive', host.archive);
+router.post('/classes/:id/unarchive', host.unarchive);
+router.post('/classes/:id/run-again', host.runAgain);
 router.get('/classes/:id/registrations', host.contestants);
 
 module.exports = router;

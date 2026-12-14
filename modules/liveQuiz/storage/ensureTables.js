@@ -246,6 +246,9 @@ const STATEMENTS = [
   'ALTER TABLE live_quiz_episodes ADD COLUMN IF NOT EXISTS call_id VARCHAR(64)',
   'ALTER TABLE live_quiz_episodes ADD COLUMN IF NOT EXISTS live_at TIMESTAMPTZ',
   'ALTER TABLE live_quiz_episodes ADD COLUMN IF NOT EXISTS ended_at TIMESTAMPTZ',
+  // The host tidied it away (finished quizzes only); and when the play-by-play was cleared.
+  'ALTER TABLE live_quiz_episodes ADD COLUMN IF NOT EXISTS archived_at TIMESTAMPTZ',
+  'ALTER TABLE live_quiz_episodes ADD COLUMN IF NOT EXISTS pruned_at TIMESTAMPTZ',
   'ALTER TABLE live_quiz_episodes ADD COLUMN IF NOT EXISTS end_reason VARCHAR(20)',
   'ALTER TABLE live_quiz_episodes ADD COLUMN IF NOT EXISTS paused_at TIMESTAMPTZ',
   'ALTER TABLE live_quiz_episodes ADD COLUMN IF NOT EXISTS pause_reason VARCHAR(12)',
@@ -388,6 +391,9 @@ const STATEMENTS = [
     problems JSONB NOT NULL DEFAULT '[]'
   )`,
   'CREATE INDEX IF NOT EXISTS live_quiz_money_checks_latest ON live_quiz_money_checks (checked_at DESC)',
+  // The nightly clean-up clears these by quiz (services/prune.js).
+  'CREATE INDEX IF NOT EXISTS live_quiz_hands_episode ON live_quiz_hands (episode_id)',
+  'CREATE INDEX IF NOT EXISTS live_quiz_attempts_episode ON live_quiz_attempts (episode_id)',
 ];
 
 let ready = false;

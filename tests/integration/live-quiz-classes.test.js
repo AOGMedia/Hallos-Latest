@@ -319,6 +319,44 @@ describe('review and reward holds', () => {
   });
 });
 
+describe('after a quiz is over', () => {
+  test('the host can archive a finished quiz and bring it back; open quizzes can’t be archived', async () => {
+    await setBalance(host, 100);
+    const q = await createAndSubmit();
+    await as(reviewer).post(`/admin/classes/${q.id}/approve`);
+    expect((await as(host).post(`/classes/${q.id}/archive`)).status).toBe(409);
+
+    await as(host).post(`/classes/${q.id}/cancel`, {});
+    const archived = await as(host).post(`/classes/${q.id}/archive`);
+    expect(archived.status).toBe(200);
+    const listed = (await as(host).get('/classes/mine')).body.data.items.find((i) => i.id === q.id);
+    expect(listed.archivedAt).toEqual(expect.any(String));
+
+    await as(host).post(`/classes/${q.id}/unarchive`);
+    expect((await as(host).get('/classes/mine')).body.data.items.find((i) => i.id === q.id).archivedAt).toBeNull();
+    // Someone else's quiz stays out of reach.
+    expect((await as(reviewer).post(`/classes/${q.id}/archive`)).status).toBe(404);
+  });
+
+  test('"Run it again" makes a fresh draft copy and leaves the original alone', async () => {
+    await setBalance(host, 100);
+    const q = await createAndSubmit();
+    await as(reviewer).post(`/admin/classes/${q.id}/approve`);
+    await as(host).post(`/classes/${q.id}/cancel`, {});
+    const original = (await as(host).get(`/classes/${q.id}`)).body.data;
+
+    const res = await as(host).post(`/classes/${q.id}/run-again`);
+    expect(res.status).toBe(201);
+    const copy = res.body.data;
+    expect(copy.id).not.toBe(q.id);
+    expect(copy).toMatchObject({ status: 'draft', startsAt: null, title: original.title, kind: original.kind, rewards: original.rewards });
+    expect(copy.questions.map((x) => x.text)).toEqual(original.questions.map((x) => x.text));
+    expect(copy.questions.every((x, i) => x.id !== original.questions[i].id)).toBe(true);
+    expect((await as(host).get(`/classes/${q.id}`)).body.data.status).toBe('cancelled');
+  });
+
+});
+
 describe('the card on the quiz classes page', () => {
   test('the host picks a style; changing it never sends an approved quiz back to review', async () => {
     await setBalance(host, 100);
@@ -345,6 +383,15 @@ describe('the card on the quiz classes page', () => {
     // Back to "Surprise me".
     const auto = await as(host).put(`/classes/${approved.id}`, { ...quiz({ poster: { style: 'auto', hideTitle: false } }), version: older.body.data.version });
     expect(auto.body.data.poster).toEqual({ style: 'auto', hideTitle: false });
+  });
+
+  test("the host's list carries the card style and how full each quiz is; the builder learns the Hallos shares", async () => {
+    const created = (await as(host).post('/classes', quiz({ poster: { style: 'arcade', hideTitle: true }, maxContestants: 40 }))).body.data;
+    const items = (await as(host).get('/classes/mine')).body.data.items;
+    expect(items.find((i) => i.id === created.id)).toMatchObject({ poster: { style: 'arcade', hideTitle: true }, maxContestants: 40, registered: 0 });
+
+    const cfg = (await as(host).get('/config')).body.data;
+    expect(cfg.fees).toEqual({ entry: expect.any(Number), rewards: expect.any(Number) });
   });
 
   test('only the known styles are accepted', async () => {

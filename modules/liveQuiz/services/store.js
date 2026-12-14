@@ -110,6 +110,7 @@ function toApi(row, children, extra = {}) {
     submittedAt: row.submitted_at,
     cancelledAt: row.cancelled_at,
     cancelReason: row.cancel_reason,
+    archivedAt: row.archived_at ?? null,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     ...extra,
@@ -128,6 +129,11 @@ const toSummary = (row) => ({
   pricePoints: num(row.price_points),
   questionCount: Number(row.question_count ?? 0),
   rewardPoints: num(row.reward_points),
+  // For the host's cards: the card style, and how full the quiz is.
+  poster: posterOf(row),
+  maxContestants: Number(row.max_contestants ?? 0),
+  registered: Number(row.registered ?? 0),
+  archivedAt: row.archived_at ?? null,
   submittedAt: row.submitted_at,
   updatedAt: row.updated_at,
   version: row.version,
@@ -321,8 +327,9 @@ async function activityOf(episodeId) {
 /** List query pieces: how many questions and reward points each episode has. */
 const SUMMARY_COLUMNS = `
   e.id, e.status, e.starts_at, e.price_points, e.submitted_at, e.updated_at, e.version, e.show_id, e.number,
-  s.title, s.cover_url, s.kind, s.currency, s.host_id, s.schedule,
+  e.max_contestants, e.archived_at, s.title, s.cover_url, s.kind, s.currency, s.host_id, s.schedule, s.poster_style, s.poster_hide_title,
   (SELECT COUNT(*) FROM live_quiz_episode_questions q WHERE q.episode_id = e.id) AS question_count,
+  (SELECT COUNT(*) FROM live_quiz_registrations g WHERE g.episode_id = e.id AND g.status = 'confirmed') AS registered,
   (SELECT COALESCE(SUM(CASE WHEN r.kind = 'per_correct'
                             THEN r.points * (SELECT COUNT(*) FROM live_quiz_episode_questions q2 WHERE q2.episode_id = e.id)
                             ELSE r.points END), 0)
