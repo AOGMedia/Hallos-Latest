@@ -37,6 +37,8 @@ function publicConfig() {
     pointsName: setting('currency_name'),
     pointsShort: setting('currency_short'),
     pointValue: { NGN: Number(setting('point_value_ngn')), USD: Number(setting('point_value_usd')) },
+    // So the builder can explain where the money goes (percent, 0 to 50).
+    fees: { entry: Number(setting('registration_fee_percent')), rewards: Number(setting('reward_fee_percent')) },
     limits,
   };
 }

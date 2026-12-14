@@ -267,6 +267,8 @@ async function resultsOf(episodeId) {
   }
   return {
     status: settlement?.status === 'paid' ? 'paid' : 'pending',
+    // A payout that failed is retried by the sweeper: say so instead of spinning.
+    delayed: settlement?.status === 'failed',
     settledAt: settlement?.settled_at ?? null,
     summary: settlement?.status === 'paid' ? settlement.summary : null,
     winners: [...people.values()],

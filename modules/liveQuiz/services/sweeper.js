@@ -86,6 +86,8 @@ function startSweeper() {
   cron.schedule('* * * * *', sweep);
   // The money check, daily at 03:15 (read-only; see services/moneyCheck.js).
   cron.schedule('15 3 * * *', () => require('./moneyCheck').daily());
+  // Clears the play-by-play of long-finished quizzes, nightly at 04:30 (see services/prune.js).
+  cron.schedule('30 4 * * *', () => require('./prune').nightly());
   console.log('✅ Quiz class sweeper scheduled');
 }
 

@@ -20,6 +20,9 @@ exports.submit = handle((req) => classes.submit(req.user, req.params.id, req.bod
 exports.withdraw = handle((req) => classes.withdraw(req.user, req.params.id), 'Withdrawing a quiz class');
 exports.fund = handle((req) => classes.fund(req.user, req.params.id), 'Paying quiz class rewards');
 exports.contestants = handle((req) => classes.contestantsOf(req.user, req.params.id), 'Listing quiz class contestants');
+exports.archive = handle((req) => classes.archive(req.user, req.params.id, true), 'Archiving a quiz class');
+exports.unarchive = handle((req) => classes.archive(req.user, req.params.id, false), 'Unarchiving a quiz class');
+exports.runAgain = handle((req) => classes.runAgain(req.user, req.params.id), 'Copying a quiz class', { status: 201 });
 exports.cancel = handle((req) => classes.cancelByHost(req.user, req.params.id, req.body ?? {}), 'Cancelling a quiz class');
 
 exports.browsePool = handle((req) => classes.browsePool(req.query), 'Browsing the question pool');

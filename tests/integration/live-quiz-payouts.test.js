@@ -202,6 +202,8 @@ describe('paying out', () => {
     expect(await eventually(async () => (await settlement(q.id))?.status === 'failed')).toBe(true);
     expect(await balance(ada.id, 'USD')).toBe(adaBefore);
     expect((await query('SELECT COUNT(*)::int AS n FROM live_quiz_payouts WHERE episode_id = $1', [q.id])).rows[0].n).toBe(0);
+    // The results say the prizes are delayed, instead of "working it out" forever.
+    expect((await as(ada).get(`/room/${q.id}/results`)).body.data.prizes).toMatchObject({ status: 'pending', delayed: true });
 
     const live = (await as(reader).get('/admin/live')).body.data;
     expect(live.payoutsNeedingAttention.find((p) => p.id === q.id)).toMatchObject({ error: expect.stringMatching(/cost more than the held/) });

@@ -159,6 +159,8 @@ async function prizesFor(row, userId) {
   const winners = paid.winners.map(({ userId: id, amount, points, currency }) => ({ userId: id, amount, points, currency }));
   return {
     status: paid.status,
+    // The payout failed and the sweeper is retrying it: the results say "delayed", not "working it out".
+    delayed: paid.delayed === true,
     currency: paid.summary?.currency ?? row.currency,
     winners,
     mine: paid.winners.find((w) => Number(w.userId) === Number(userId)) ?? null,
