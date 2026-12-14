@@ -143,7 +143,12 @@ const globalRateLimit = rateLimit({
   keyGenerator: (req) => {
     const ip = req.ip || req.headers['x-forwarded-for']?.split(',')[0].trim() || '127.0.0.1';
     return ipKeyGenerator(ip);
-  }
+  },
+  // The quiz room has its own per-address and per-person limits (modules/liveQuiz/routes/roomRoutes.js).
+  // Phones in a quiz poll it every few seconds when video can't connect, so on a
+  // shared campus or carrier address they'd otherwise use up everyone's budget for
+  // the rest of the site (sign-in, payments).
+  skip: (req) => liveQuiz.usesOwnRateLimit(req.path),
 });
 app.use(globalRateLimit);
 

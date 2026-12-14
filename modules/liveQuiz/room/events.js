@@ -1,5 +1,6 @@
 const store = require('../services/store');
 const video = require('./video');
+const trouble = require('./trouble');
 
 /**
  * Sends quiz events into the room's call, as the Hallos system user.
@@ -25,7 +26,13 @@ async function sendNow(episodeId, type, data) {
   sent.push(event);
   if (sent.length > SENT_KEEP) sent.shift();
   if (!video.isConfigured()) return event;
-  await video.broadcast(row.call_id, event);
+  try {
+    await video.broadcast(row.call_id, event);
+  } catch (error) {
+    // Only GetStream failures count towards the staff alert (not database ones).
+    trouble.record('event', { episodeId, message: error.message });
+    throw error;
+  }
   return event;
 }
 

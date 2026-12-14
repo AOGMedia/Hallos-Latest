@@ -7,6 +7,7 @@ const store = require('../services/store');
 const discovery = require('../services/discovery');
 const data = require('./data');
 const events = require('./events');
+const trouble = require('./trouble');
 const game = require('./game');
 const state = require('./state');
 const video = require('./video');
@@ -34,13 +35,37 @@ const callOpen = (row, now = new Date()) =>
   (row.status === 'open' && row.starts_at && now.getTime() >= new Date(row.starts_at).getTime() - setting('go_live_early_minutes') * 60_000);
 
 /** Creates the episode's call once (safe if two people join at the same moment). */
+// Calls being created right now, by episode: when many people open the room at
+// the same moment, only the first one asks GetStream to create the call.
+const opening = new Map();
+// Calls already open, by episode: a join that read the episode a moment before
+// the call id was saved doesn't ask GetStream again.
+const opened = new Map();
+
 async function ensureCall(row) {
   if (row.call_id) return row.call_id;
+  if (opened.has(row.id)) return opened.get(row.id);
   if (!video.isConfigured()) throw new LiveQuizError(503, 'Live video isn’t available right now. Please try again shortly.');
-  const callId = video.callIdFor(row.id);
-  await video.openCall(callId, await data.person(row.host_id), { episodeId: row.id });
-  await store.run('UPDATE live_quiz_episodes SET call_id = :callId WHERE id = :id AND call_id IS NULL', { id: row.id, callId });
-  return callId;
+  if (!opening.has(row.id)) {
+    const callId = video.callIdFor(row.id);
+    const work = (async () => {
+      await video.openCall(callId, await data.person(row.host_id), { episodeId: row.id }).catch((error) => {
+        trouble.record('call', { episodeId: row.id, message: error.message });
+        throw error;
+      });
+      await store.run('UPDATE live_quiz_episodes SET call_id = :callId WHERE id = :id AND call_id IS NULL', { id: row.id, callId });
+      if (opened.size > 1000) opened.clear();
+      opened.set(row.id, callId);
+      return callId;
+    })();
+    opening.set(row.id, work);
+    // Forgotten once settled: a failure can be tried again by the next join.
+    work.then(
+      () => opening.delete(row.id),
+      () => opening.delete(row.id)
+    );
+  }
+  return opening.get(row.id);
 }
 
 async function credentialsFor(row, user, role) {
@@ -78,7 +103,8 @@ async function snapshotFor(user, episodeId) {
   store.assertReady();
   const { row, member, role } = await actorIn(episodeId, user);
   await assertCanEnter(user, row);
-  return state.snapshot(row, { userId: user.id, role, member });
+  // Polling reads may share the room's common part for up to a second (never the host's).
+  return state.snapshot(row, { userId: user.id, role, member, shared: true });
 }
 
 /** The host and co-hosts ping every ~15 s while their room is open. */
@@ -102,6 +128,16 @@ async function heartbeat(user, episodeId) {
   return { status: row.status, serverTime: new Date().toISOString() };
 }
 
+/** Quizzes live right now, other than this one. */
+async function liveNowCount(episodeId, transaction) {
+  const [{ count }] = await store.select(
+    "SELECT COUNT(*)::int AS count FROM live_quiz_episodes WHERE status = 'live' AND id <> :id",
+    { id: episodeId },
+    transaction
+  );
+  return count;
+}
+
 async function goLive(user, episodeId) {
   store.assertReady();
   const { row, role } = await actorIn(episodeId, user);
@@ -114,6 +150,12 @@ async function goLive(user, episodeId) {
     noShowMinutes: setting('no_show_minutes'),
   });
   if (block) throw conflict(block);
+  const maxLive = setting('live_at_once_max');
+  // A quick look first, so a quiz that can't go live doesn't open a call.
+  if (row.status !== 'live' && maxLive > 0) {
+    const full = rules.liveAtOnceBlock({ liveNow: await liveNowCount(row.id), max: maxLive });
+    if (full) throw conflict(full);
+  }
   await ensureCall(row); // the network call happens before the transaction, never inside it
 
   const contestants = await sequelize.transaction(async (transaction) => {
@@ -125,6 +167,12 @@ async function goLive(user, episodeId) {
     );
     if (locked.status === 'live') return count;
     if (locked.status !== 'open') throw conflict('This quiz isn’t ready to go live.');
+    if (maxLive > 0) {
+      // One host at a time past this point, so two can't take the last place together.
+      await store.select("SELECT pg_advisory_xact_lock(hashtext('live_quiz_go_live'))", {}, transaction);
+      const full = rules.liveAtOnceBlock({ liveNow: await liveNowCount(locked.id, transaction), max: maxLive });
+      if (full) throw conflict(full);
+    }
     const now = new Date();
     await data.setLive(locked.id, { status: 'live', liveAt: now, hostSeenAt: now }, transaction);
     await store.logActivity(locked.id, user.id, 'went_live', { contestants: count }, transaction);

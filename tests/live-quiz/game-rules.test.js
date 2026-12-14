@@ -55,6 +55,13 @@ describe('going live', () => {
     expect(rules.goLiveBlock({ ...base, startsAt: later(-20 * 60_000).toISOString() })).toBeNull();
     expect(rules.goLiveBlock({ ...base, startsAt: later(-31 * 60_000).toISOString() })).toMatch('too late');
   });
+  test('a cap on quizzes live at once, off unless staff set one', () => {
+    expect(rules.liveAtOnceBlock({ liveNow: 500, max: 0 })).toBeNull();
+    expect(rules.liveAtOnceBlock({ liveNow: 500, max: undefined })).toBeNull();
+    expect(rules.liveAtOnceBlock({ liveNow: 2, max: 3 })).toBeNull();
+    expect(rules.liveAtOnceBlock({ liveNow: 3, max: 3 })).toMatch('Too many quizzes are live right now');
+    expect(rules.liveAtOnceBlock({ liveNow: 4, max: 3 })).toMatch('try again');
+  });
   test('only open quizzes; live again is fine', () => {
     expect(rules.goLiveBlock({ ...base, status: 'awaiting_funds' })).toMatch('isn’t ready');
     expect(rules.goLiveBlock({ ...base, status: 'live' })).toBeNull();

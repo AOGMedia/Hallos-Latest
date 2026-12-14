@@ -59,6 +59,16 @@ function goLiveBlock({ status, startsAt, now, earlyMinutes, noShowMinutes }) {
   return null;
 }
 
+/**
+ * Why a quiz can't go live because enough others already are, or null.
+ * `max` 0 means no limit (the default).
+ */
+function liveAtOnceBlock({ liveNow, max }) {
+  if (!(Number(max) > 0)) return null;
+  if (Number(liveNow) < Number(max)) return null;
+  return 'Too many quizzes are live right now. Please try again in a minute or two.';
+}
+
 /** Why the host can't push a question now, or null. */
 function pushBlock({ status, paused, activeRound, nextQuestion }) {
   if (status !== 'live') return 'The quiz isn’t live.';
@@ -180,6 +190,7 @@ function cleanModeration(body) {
 }
 
 module.exports = {
+  liveAtOnceBlock,
   ACTIVE,
   CLOSED,
   ROLES,

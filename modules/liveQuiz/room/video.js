@@ -69,9 +69,35 @@ const call = (callId) => getClient().video.call(CALL_TYPE, callId);
 
 let systemReady = false;
 
+/**
+ * People already saved to GetStream by this server, with the name and picture
+ * sent, so rejoining (or 300 people opening the room at once, some twice)
+ * doesn't repeat the same request. Kept for as long as a call token lasts; a
+ * changed name or picture is sent again. Only successes are remembered.
+ */
+const saved = new Map(); // id -> { fingerprint, at, pending? }
+const SAVED_MAX = 20_000;
+
 async function upsertPerson(person) {
   const image = person.avatarUrl && /^https:\/\//i.test(person.avatarUrl) ? { image: person.avatarUrl } : {};
-  await getClient().upsertUsers([{ id: String(person.id), name: person.name || `User ${person.id}`, ...image }]);
+  const user = { id: String(person.id), name: person.name || `User ${person.id}`, ...image };
+  const fingerprint = `${user.name}|${user.image || ''}`;
+  const known = saved.get(user.id);
+  if (known && known.fingerprint === fingerprint) {
+    if (known.pending) return known.pending;
+    if (Date.now() - known.at < TOKEN_SECONDS * 1000) return undefined;
+  }
+  const pending = getClient().upsertUsers([user]);
+  saved.set(user.id, { fingerprint, at: Date.now(), pending });
+  try {
+    await pending;
+    if (saved.size > SAVED_MAX) saved.clear();
+    saved.set(user.id, { fingerprint, at: Date.now() });
+  } catch (error) {
+    saved.delete(user.id);
+    throw error;
+  }
+  return undefined;
 }
 
 /** Creates the call (safe to repeat). */
@@ -103,13 +129,39 @@ function credentials(callId, userId, { admin }) {
   };
 }
 
+/**
+ * Whether GetStream turned a request away for a moment (too many requests, or
+ * its own server error) so that trying again shortly may work. Timeouts and
+ * network failures aren't retried: the request already waited, and rooms
+ * catch up by reloading when they see a gap.
+ */
+const retryable = (error) => {
+  const status = Number(error?.metadata?.responseCode ?? error?.status);
+  return status === 429 || (status >= 500 && status < 600);
+};
+
+const RETRY_WAITS_MS = [300, 1000];
+const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** Runs `send`, trying again after short waits when GetStream is briefly busy. */
+async function withRetry(send, waits = RETRY_WAITS_MS) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await send();
+    } catch (error) {
+      if (attempt >= waits.length || !retryable(error)) throw error;
+      await pause(waits[attempt]);
+    }
+  }
+}
+
 /** Sends one quiz event into the call as the Hallos system user. */
 async function broadcast(callId, custom) {
   if (!systemReady) {
-    await getClient().upsertUsers([{ id: SYSTEM_USER_ID, name: 'Hallos' }]);
+    await withRetry(() => getClient().upsertUsers([{ id: SYSTEM_USER_ID, name: 'Hallos' }]));
     systemReady = true;
   }
-  await call(callId).sendCallEvent({ user_id: SYSTEM_USER_ID, custom });
+  await withRetry(() => call(callId).sendCallEvent({ user_id: SYSTEM_USER_ID, custom }));
 }
 
 const setRole = (callId, userId, admin) =>
@@ -163,4 +215,7 @@ module.exports = {
   muteEveryone,
   endCall,
   accountFrom,
+  retryable,
+  withRetry,
+  accountName: () => keys().account,
 };

@@ -46,6 +46,13 @@ const ALERTS = {
     path: '/quiz-classes?tab=live',
     action: 'Open quiz classes',
   },
+  'livequiz.video_trouble': {
+    label: 'Quiz rooms can’t reach live video',
+    description: 'Several quiz updates or video calls failed with GetStream within a few minutes. Quizzes keep running without video.',
+    permission: 'livequiz.manage',
+    path: '/quiz-classes?tab=live',
+    action: 'Open quiz classes',
+  },
 };
 
 const select = (sql, replacements) => sequelize.query(sql, { replacements, type: QueryTypes.SELECT });

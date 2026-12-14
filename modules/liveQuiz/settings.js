@@ -57,6 +57,9 @@ const DEFINITIONS = [
   n('live_quiz_no_show_minutes', 'Cancel if the host hasn’t gone live after', 'minutes', 30, 5, 240),
   n('live_quiz_live_max_minutes', 'Longest a quiz can stay live', 'minutes', 180, 15, 600),
   n('live_quiz_host_gone_minutes', 'End or refund if nobody runs the quiz for', 'minutes', 10, 1, 60),
+  n('live_quiz_live_at_once_max', 'Most quizzes live at the same time', 'quizzes', 0, 0, 1000, {
+    help: '0 means no limit. Set it from your GetStream plan. A host who can’t go live sees a message to try again shortly.',
+  }),
 ];
 
 // Never stops the server from booting: if this fails, only quiz classes are affected.

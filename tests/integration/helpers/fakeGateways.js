@@ -13,7 +13,13 @@ const Stripe = require('stripe');
 const { config } = require('./config');
 
 const calls = [];
-const behaviour = { paystackRefund: 'accept', stripeRefund: 'accept' }; // accept | refuse | down
+const behaviour = {
+  paystackRefund: 'accept', // accept | refuse | down
+  stripeRefund: 'accept',
+  // GetStream as it can be on a busy night (the load test turns these up):
+  streamDelayMs: 0, // added to every GetStream answer
+  streamRefuseRate: 0, // share of quiz events turned away with 429, 0 to 1
+};
 const reversed = new Set(); // Paystack payments already refunded
 // Checkouts opened through the fake, so verify can answer like the real gateway.
 // `paid` lists the ones the buyer has "paid" (see markPaid).
@@ -141,7 +147,11 @@ function stripe(req, res, path, body) {
  * LIVE_QUIZ_STREAM_BASE_FOR_TESTS). Every call is accepted; custom events sent
  * into a call can be read back with streamEvents().
  */
-function getstream(req, res, path, body) {
+async function getstream(req, res, path, body) {
+  if (behaviour.streamDelayMs > 0) await new Promise((resolve) => setTimeout(resolve, behaviour.streamDelayMs));
+  if (behaviour.streamRefuseRate > 0 && /\/event$/.test(path) && Math.random() < behaviour.streamRefuseRate) {
+    return send(res, 429, { code: 9, message: 'Too many requests, check response headers for more information.', StatusCode: 429 });
+  }
   let m;
   if (req.method === 'POST' && (m = path.match(/^\/api\/v2\/video\/call\/([^/]+)\/([^/]+)$/))) {
     return send(res, 201, { call: { type: m[1], id: m[2], cid: `${m[1]}:${m[2]}` }, members: [], created: true, duration: '1ms' });
@@ -187,6 +197,8 @@ function resetFakeGateways() {
   calls.length = 0;
   behaviour.paystackRefund = 'accept';
   behaviour.stripeRefund = 'accept';
+  behaviour.streamDelayMs = 0;
+  behaviour.streamRefuseRate = 0;
 }
 
 // ---------- Webhooks, signed the way each gateway signs them ----------
