@@ -10,8 +10,8 @@
  *   - only the picked contestant can answer, and simultaneous answers produce one result
  *   - timeouts resolve from the database even when no in-process timer fires
  */
-const { RUN, api, query, makeUser, makeStaff, balance, ledger, closeDb } = require('./helpers/client');
-const { startFakeGateways, stopFakeGateways, resetFakeGateways, streamEvents } = require('./helpers/fakeGateways');
+const { RUN, api, query, makeUser, makeStaff, getSuperAdmin, balance, ledger, closeDb } = require('./helpers/client');
+const { startFakeGateways, stopFakeGateways, resetFakeGateways, streamEvents, calls, behaviour } = require('./helpers/fakeGateways');
 
 const BASE = '/api/live-quiz';
 let host;
@@ -104,6 +104,7 @@ async function liveQuiz(options) {
 const hand = (person, id, up = true) => room(person, id).act('hand', { up, seat: person.seat });
 const answer = (person, id, roundId, option) => room(person, id).act('answer', { roundId, option, seat: person.seat });
 const eventsOf = (id) => streamEvents().filter((e) => e.episodeId === id);
+const streamCalls = (pattern) => calls.filter((c) => c.gateway === 'getstream' && pattern.test(c.path));
 
 describe('joining the room', () => {
   test('roles, seats, and video only once the call is open', async () => {
@@ -494,5 +495,134 @@ describe('the room sweep', () => {
     expect(done).toBe(true);
     expect((await query('SELECT end_reason FROM live_quiz_episodes WHERE id = $1', [long.id])).rows[0].end_reason).toBe('time_limit');
     expect((await query('SELECT cancel_reason FROM live_quiz_episodes WHERE id = $1', [noShow.id])).rows[0].cancel_reason).toMatch(/didn’t go live/);
+  });
+});
+
+describe('a busy night', () => {
+  test('many people opening the room at once: one call is created, and each person is saved to GetStream once', async () => {
+    const q = await openQuiz();
+    const people = await Promise.all(Array.from({ length: 6 }, (_, i) => player(`Crowd${i}`)));
+    await Promise.all(people.map((p) => as(p).post(`/classes/${q.id}/register`)));
+
+    const joins = await Promise.all([...people, ...people].map((p) => room(p, q.id).join()));
+    expect(joins.every((j) => j.status === 200 && j.body.data.video?.callId === `lq-${q.id}`)).toBe(true);
+    expect(streamCalls(new RegExp(`/call/default/lq-${q.id}$`))).toHaveLength(1);
+
+    // Joining again (a reload) doesn't save the same person again.
+    const saves = () => streamCalls(/\/api\/v2\/users$/).flatMap((c) => Object.keys(c.body.users || {}));
+    const before = saves().filter((id) => id === String(people[0].id)).length;
+    expect(before).toBe(1);
+    await room(people[0], q.id).join();
+    expect(saves().filter((id) => id === String(people[0].id)).length).toBe(1);
+  });
+
+  test('a quiz event GetStream turns away is sent again', async () => {
+    const q = await liveQuiz();
+    const tries = () => streamCalls(new RegExp(`lq-${q.id}/event$`)).filter((c) => c.body?.custom?.type === 'round_opened').length;
+    behaviour.streamRefuseRate = 1;
+    expect((await room(host, q.id).act('push')).status).toBe(200); // the host isn't held up
+    // GetStream comes back right after turning the first try away.
+    for (const deadline = Date.now() + 5_000; tries() === 0 && Date.now() < deadline; ) await sleep(10);
+    behaviour.streamRefuseRate = 0;
+    expect(tries()).toBe(1);
+    expect(await eventually(() => tries() >= 2, 5_000)).toBe(true); // sent again, and taken
+  });
+
+  test('polling phones share the room for a moment, but never see an answer early and always see their own hand', async () => {
+    const q = await liveQuiz();
+    const pushed = await room(host, q.id).act('push');
+    const roundId = pushed.body.data.round;
+    const read = async (person) => (await room(person, q.id).state()).body.data;
+
+    const first = await read(q.a);
+    expect(first.round).toMatchObject({ id: roundId, status: 'open' });
+    expect(first.me.hand).toBeNull();
+    await hand(q.a, q.id);
+    // Straight after: Ada's own hand is live even if the shared part is a moment old.
+    expect((await read(q.a)).me.hand).toBe('up');
+    const seen = await read(q.b);
+    expect(JSON.stringify(seen)).not.toMatch(/correctIndex|runSheet/);
+
+    // The host is never served a shared copy: the queue is there at once.
+    expect((await read(host)).hands.queue.map((h) => h.userId)).toContain(q.a.id);
+
+    // Once the round is won, everyone sees it within a moment.
+    await room(host, q.id).act('pick', { userId: q.a.id });
+    await answer(q.a, q.id, roundId, q.correct(1));
+    expect(await eventually(async () => (await read(q.b)).round.status === 'won', 5_000)).toBe(true);
+    expect((await read(q.b)).round.correctIndex).toBe(q.correct(1));
+  });
+});
+
+describe('a whole class on one campus address', () => {
+  test('polling the room has its own allowance and leaves the rest of the site’s untouched', async () => {
+    const q = await liveQuiz();
+    const address = `203.0.113.${1 + (Date.now() % 250)}`;
+    const from = (person, method, path) => api(method, path, { token: person.token, headers: { 'X-Forwarded-For': address } });
+    const left = (res) => Number(res.headers.get('ratelimit-remaining'));
+
+    const before = await from(q.a, 'GET', `${BASE}/config`);
+    expect(before.status).toBe(200);
+    const polls = [];
+    for (const person of [q.a, q.b, host]) for (let i = 0; i < 3; i++) polls.push(await from(person, 'GET', `${BASE}/room/${q.id}/state`));
+    expect(polls.every((p) => p.status === 200)).toBe(true);
+    // Nine room reads in between, yet only this second call counted against the
+    // address's site-wide allowance (sign-in, payments and the rest stay usable).
+    const after = await from(q.a, 'GET', `${BASE}/config`);
+    expect(left(before) - left(after)).toBe(1);
+  });
+});
+
+describe('when GetStream keeps failing', () => {
+  test('staff who turned on the video trouble alert are told, and the quiz plays on', async () => {
+    const staff = await makeStaff(['livequiz.view', 'livequiz.manage']);
+    const turnedOn = await api('PUT', '/api/staff-alerts/livequiz.video_trouble', { token: staff.token, body: { enabled: true } });
+    expect(turnedOn.status).toBe(200);
+    expect(turnedOn.body.data.alerts.find((a) => a.key === 'livequiz.video_trouble')).toMatchObject({ enabled: true });
+    const alerted = async () =>
+      (await query("SELECT last_sent_at FROM staff_alert_settings WHERE user_id = $1 AND alert_key = 'livequiz.video_trouble'", [staff.id])).rows[0]?.last_sent_at;
+
+    const q = await liveQuiz();
+    behaviour.streamRefuseRate = 1; // GetStream turns everything away, retries included
+    const roundId = (await room(host, q.id).act('push')).body.data.round;
+    await hand(q.a, q.id);
+    await room(host, q.id).act('pick', { userId: q.a.id });
+    expect((await answer(q.a, q.id, roundId, (q.correct(1) + 1) % 3)).status).toBe(200);
+    await hand(q.b, q.id);
+    await room(host, q.id).act('pick', { userId: q.b.id });
+    const right = await answer(q.b, q.id, roundId, q.correct(1));
+    expect(right.body.data).toMatchObject({ correct: true }); // the game itself never waits on GetStream
+
+    expect(await eventually(async () => Boolean(await alerted()), 30_000)).toBe(true);
+    // Phones without live updates still see the truth by checking the room.
+    expect((await room(q.b, q.id).state()).body.data.round).toMatchObject({ status: 'won', winnerId: q.b.id });
+  });
+});
+
+describe('most quizzes live at once', () => {
+  test('staff can cap it for their GetStream plan; off by default', async () => {
+    const root = await getSuperAdmin();
+    const cap = (value) => api('PUT', '/api/admin/settings/live_quiz_live_at_once_max?types=all', { token: root.token, body: { value } });
+    const all = await api('GET', '/api/admin/settings?types=all', { token: root.token });
+    const definition = all.body.data.groups.find((g) => g.key === 'live_quiz').settings.find((s) => s.key === 'live_quiz_live_at_once_max');
+    expect(definition).toMatchObject({ value: 0 });
+
+    const first = await openQuiz();
+    const second = await openQuiz();
+    const { rows } = await query("SELECT COUNT(*)::int AS n FROM live_quiz_episodes WHERE status = 'live'");
+    try {
+      expect((await cap(rows[0].n + 1)).status).toBe(200);
+      expect((await room(host, first.id).act('go-live')).status).toBe(200);
+      const blocked = await room(host, second.id).act('go-live');
+      expect(blocked.status).toBe(409);
+      expect(blocked.body.message).toMatch('Too many quizzes are live right now');
+      expect(streamCalls(new RegExp(`/call/default/lq-${second.id}$`))).toHaveLength(0); // no call opened for nothing
+      expect((await room(host, first.id).act('go-live')).status).toBe(200); // already live: unaffected
+
+      expect((await cap(0)).status).toBe(200);
+      expect((await room(host, second.id).act('go-live')).status).toBe(200);
+    } finally {
+      await cap(0);
+    }
   });
 });

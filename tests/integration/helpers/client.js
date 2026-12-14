@@ -41,7 +41,7 @@ async function api(method, path, { token, body, headers = {} } = {}) {
   } catch {
     // not JSON (e.g. a CSV or an HTML error page)
   }
-  return { status: res.status, body: json, text };
+  return { status: res.status, body: json, text, headers: res.headers };
 }
 
 /** A token the server accepts, as a real sign-in would give. */

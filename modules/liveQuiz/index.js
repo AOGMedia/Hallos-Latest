@@ -8,6 +8,8 @@
  *   start                 background jobs, called once the server is listening (never throws)
  *   isRegistrationPayment the payment webhooks ask this first, and hand matching
  *   handleGatewayPayment  payments here instead of treating them as content purchases
+ *   usesOwnRateLimit      the site-wide per-address limit skips the quiz room, which
+ *                         has its own (see routes/roomRoutes.js)
  *
  * Nothing else in Hallos imports from inside this folder. See README.md.
  */
@@ -45,4 +47,7 @@ const isRegistrationPayment = (data) => data?.metadata?.type === TYPE;
  */
 const handleGatewayPayment = (gateway, data) => require('./services/registrations').handleGatewayPayment(gateway, data);
 
-module.exports = { router, ensure: ensureTables, start, isRegistrationPayment, handleGatewayPayment };
+/** True for the quiz room's paths (under /api/live-quiz/room/), which have their own limits. */
+const usesOwnRateLimit = (path) => typeof path === 'string' && path.startsWith('/api/live-quiz/room/');
+
+module.exports = { router, ensure: ensureTables, start, isRegistrationPayment, handleGatewayPayment, usesOwnRateLimit };

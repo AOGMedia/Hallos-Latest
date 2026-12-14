@@ -1,5 +1,6 @@
 const express = require('express');
 const rateLimit = require('express-rate-limit');
+const { ipKeyGenerator } = require('express-rate-limit');
 const authMiddleware = require('../../../middleware/authMiddleware');
 const r = require('../controllers/roomController');
 
@@ -16,6 +17,25 @@ const r = require('../controllers/roomController');
  *   GET /gifts  POST /gifts                                          anyone in the room
  */
 const router = express.Router();
+
+/**
+ * Per address, before sign-in is checked. The site-wide limit skips the room
+ * (see usesOwnRateLimit in ../index.js) because a campus or carrier address can
+ * hold a whole class: a phone polling every 3 s without video makes ~300 reads
+ * in 15 minutes, so this allows about 130 such phones on one address, and still
+ * stops a flood. Each person is held to the per-user limits below as well.
+ */
+const ROOM_PER_ADDRESS = Number(process.env.LIVE_QUIZ_ROOM_IP_LIMIT) > 0 ? Number(process.env.LIVE_QUIZ_ROOM_IP_LIMIT) : 40_000;
+router.use(
+  rateLimit({
+    windowMs: 15 * 60_000,
+    max: ROOM_PER_ADDRESS,
+    standardHeaders: true,
+    legacyHeaders: false,
+    keyGenerator: (req) => `lq-room-ip-${ipKeyGenerator(req.ip || '127.0.0.1')}`,
+    message: { success: false, message: 'Too many requests, please try again later.' },
+  })
+);
 router.use(authMiddleware);
 
 const perUser = (name, max) =>

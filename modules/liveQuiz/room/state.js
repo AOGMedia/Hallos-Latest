@@ -35,7 +35,8 @@ async function leaderboard(row, userId) {
   };
 }
 
-async function snapshot(row, { userId, role, member }) {
+/** The parts of the room that are the same for everyone in it. */
+async function sharedParts(row) {
   const [host, progress, latest, cohosts, standing] = await Promise.all([
     data.person(row.host_id),
     data.progress(row.id),
@@ -49,14 +50,55 @@ async function snapshot(row, { userId, role, member }) {
   const named = async (userId) => {
     if (!userId) return null;
     const person = await data.person(userId);
-    const row = standing.people.find((p) => Number(p.userId) === Number(userId));
-    return { userId: Number(userId), name: person.name, teamId: row?.teamId ?? null };
+    const found = standing.people.find((p) => Number(p.userId) === Number(userId));
+    return { userId: Number(userId), name: person.name, teamId: found?.teamId ?? null };
   };
-  const [answerer, winner] = await Promise.all([named(latest?.answerer_id), named(latest?.winner_id)]);
-  const [hands, myHand, myAttempt] = active
-    ? await Promise.all([data.handsOf(active.id, { limit: 20 }), data.handOf(active.id, userId), data.attemptOf(active.id, userId)])
-    : [{ queue: [], total: 0 }, null, null];
+  const [answerer, winner, hands] = await Promise.all([
+    named(latest?.answerer_id),
+    named(latest?.winner_id),
+    active ? data.handsOf(active.id, { limit: 20 }) : { queue: [], total: 0 },
+  ]);
+  return { host, progress, latest, cohosts, standing, question, active, answerer, winner, hands };
+}
+
+/**
+ * When video can't connect, every phone in the room reads it every few
+ * seconds. Those reads (contestants and viewers only, never the host) share
+ * the common part for up to a second, so 300 phones polling cost about one
+ * read a second instead of 100. A change to the quiz's status, pause or event
+ * number starts afresh at once; personal parts (your hand, your answer, your
+ * place) are always read live.
+ */
+const SHARED_MS = 1000;
+const sharedCache = new Map(); // episodeId -> { key, at, parts }
+
+function cachedSharedParts(row) {
+  const key = `${row.status}|${row.event_seq}|${row.paused_at ? new Date(row.paused_at).getTime() : ''}`;
+  const hit = sharedCache.get(row.id);
+  if (hit && hit.key === key && Date.now() - hit.at < SHARED_MS) return hit.parts;
+  const parts = sharedParts(row);
+  sharedCache.set(row.id, { key, at: Date.now(), parts });
+  // A failed read isn't kept for anyone else.
+  parts.catch(() => {
+    if (sharedCache.get(row.id)?.parts === parts) sharedCache.delete(row.id);
+  });
+  // Old quizzes drop out as the map grows.
+  if (sharedCache.size > 500) {
+    for (const [id, entry] of sharedCache) if (Date.now() - entry.at > SHARED_MS) sharedCache.delete(id);
+  }
+  return parts;
+}
+
+/**
+ * The room for one person. `shared: true` (contestants and viewers polling)
+ * may reuse the common part from up to a second ago; see cachedSharedParts.
+ */
+async function snapshot(row, { userId, role, member, shared = false }) {
   const runs = rules.runsGame(role);
+  const { host, progress, latest, cohosts, standing, question, active, answerer, winner, hands } = await (shared && !runs
+    ? cachedSharedParts(row)
+    : sharedParts(row));
+  const [myHand, myAttempt] = active ? await Promise.all([data.handOf(active.id, userId), data.attemptOf(active.id, userId)]) : [null, null];
   // The host sees the next question in the lobby too, to get ready.
   const next = runs && ['open', 'live'].includes(row.status) ? await data.nextQuestion(row.id) : null;
   const me = standing.people.find((p) => Number(p.userId) === Number(userId));
