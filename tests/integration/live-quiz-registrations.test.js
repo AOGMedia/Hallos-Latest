@@ -469,4 +469,16 @@ describe('reminders', () => {
     const fine = await as(host).put(`/classes/${q.id}`, { ...quiz({ maxContestants: 3 }), version: current.version });
     expect(fine.status).toBe(200);
   });
+
+  test('once someone has registered, the price and content are locked', async () => {
+    const q = await openQuiz();
+    expect((await as(await contestant()).post(`/classes/${q.id}/register`)).status).toBe(200);
+    const current = (await as(host).get(`/classes/${q.id}`)).body.data;
+    const priced = await as(host).put(`/classes/${q.id}`, { ...quiz({ pricePoints: paidPrice() }), version: current.version });
+    expect(priced.status).toBe(409);
+    expect(priced.body.message).toMatch(/1 person has registered/);
+    const after = (await as(host).get(`/classes/${q.id}`)).body.data;
+    expect(after.status).toBe('open');
+    expect(after.pricePoints).toBe(0);
+  });
 });

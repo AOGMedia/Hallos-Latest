@@ -17,6 +17,12 @@ exports.register = handle(async (req) => {
   return registrations.register(req.user, req.params.id, req.body);
 }, 'Registering for a quiz class');
 
+exports.show = handle((req) => discovery.show(req.user ?? null, req.params.id), 'Reading a quiz show page');
+exports.registerAll = handle(async (req) => {
+  await discovery.assertCanSee(req.user);
+  return registrations.registerAll(req.user, req.params.id, req.body);
+}, 'Registering for every episode of a show');
+
 exports.verify = handle((req) => registrations.verify(req.user, req.body?.reference), 'Checking a quiz class payment');
 exports.leave = handle((req) => registrations.leave(req.user, req.params.id), 'Leaving a quiz class');
 exports.mine = handle((req) => registrations.listMine(req.user), 'Listing my quiz class registrations');

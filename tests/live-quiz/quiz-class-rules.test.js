@@ -220,6 +220,13 @@ describe('needsReview (changing an approved quiz)', () => {
   ])('changing %s does', (_, change) => {
     expect(needsReview(base, cleanDraft(complete(change), LIMITS))).toBe(true);
   });
+
+  test('renaming a team does', () => {
+    const teams = (first) => [{ name: first, colour: '#6a57e5' }, { name: 'Lions', colour: '#e5574f' }];
+    const before = cleanDraft(complete({ kind: 'competition', teams: teams('Eagles') }), LIMITS);
+    const after = cleanDraft(complete({ kind: 'competition', teams: teams('Hawks') }), LIMITS);
+    expect(needsReview(before, after)).toBe(true);
+  });
 });
 
 describe('reasons and badges', () => {

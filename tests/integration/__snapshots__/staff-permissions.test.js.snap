@@ -150,5 +150,10 @@ exports[`the permission map has not changed unnoticed 1`] = `
   "POST /api/live-quiz/admin/classes/00000000-0000-4000-8000-0000000000a1/reject -> livequiz.review",
   "POST /api/live-quiz/admin/classes/00000000-0000-4000-8000-0000000000a1/cancel -> livequiz.manage",
   "POST /api/live-quiz/admin/payments/00000000-0000-4000-8000-0000000000a1/retry-refund -> livequiz.manage",
+  "GET /api/live-quiz/admin/live -> livequiz.view",
+  "POST /api/live-quiz/admin/classes/00000000-0000-4000-8000-0000000000a1/end-live -> livequiz.manage",
+  "POST /api/live-quiz/admin/classes/00000000-0000-4000-8000-0000000000a1/cancel-live -> livequiz.manage",
+  "POST /api/live-quiz/admin/classes/00000000-0000-4000-8000-0000000000a1/retry-payout -> livequiz.manage",
+  "POST /api/live-quiz/admin/money-check -> livequiz.manage",
 ]
 `;

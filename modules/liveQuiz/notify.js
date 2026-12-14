@@ -77,6 +77,20 @@ const MESSAGES = {
     paragraphs: [`We couldn’t approve ${title}.`, reason ? `Why: ${reason}` : '', 'You can create a new quiz class at any time.'].filter(Boolean),
     actionLabel: 'See your quiz classes',
   }),
+  paid_out: ({ title, currency, prizes, returned, winners, entryFees = {} }) => ({
+    subject: `Paid out: ${title}`,
+    heading: 'Your quiz class is paid out',
+    paragraphs: [
+      winners > 0
+        ? `${formatMoney(prizes, currency)} in prizes went to ${winners} winner${winners === 1 ? '' : 's'}.`
+        : 'Nobody won a prize this time.',
+      returned > 0 ? `${formatMoney(returned, currency)} of unused rewards is back in your wallet.` : '',
+      ...Object.entries(entryFees)
+        .filter(([, f]) => f.host > 0)
+        .map(([c, f]) => `Your share of the entry fees, ${formatMoney(f.host, c)}, is in your wallet.`),
+    ].filter(Boolean),
+    actionLabel: 'See the results',
+  }),
   cancelled: ({ title, reason, refunded, currency }) => ({
     subject: `Cancelled: ${title}`,
     heading: 'Your quiz class was cancelled',
@@ -162,6 +176,15 @@ const CONTESTANT_MESSAGES = {
       'We’re sending it back to your card in full. Banks usually take a few days to show it.',
     ],
     actionLabel: 'See the quiz class',
+  }),
+  won: ({ title, amount, currency }) => ({
+    subject: `You won in ${title}`,
+    heading: 'You won!',
+    paragraphs: [
+      `Well played in ${title}.`,
+      `${formatMoney(amount, currency)} is in your Hallos wallet. You can withdraw it any time.`,
+    ],
+    actionLabel: 'See the results',
   }),
   refunded: ({ amount, currency }) => ({
     subject: 'Your quiz class refund was sent',

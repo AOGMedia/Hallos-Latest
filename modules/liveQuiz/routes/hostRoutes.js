@@ -27,6 +27,7 @@ router.get('/classes/:id', host.get);
 router.put('/classes/:id', host.save);
 router.delete('/classes/:id', host.remove);
 router.post('/classes/:id/submit', host.submit);
+router.post('/classes/:id/episodes', host.addEpisodes);
 router.post('/classes/:id/withdraw', host.withdraw);
 router.post('/classes/:id/fund', host.fund);
 router.post('/classes/:id/cancel', host.cancel);

@@ -1,6 +1,12 @@
 /**
- * The quiz room's video call, on GetStream (the same account and keys as live
- * classes, used read-only: nothing here changes how live classes work).
+ * The quiz room's video call, on GetStream.
+ *
+ * Quiz classes can have their own GetStream account, so a busy quiz night can't
+ * use up the live classes' limits (and each shows on its own bill): set
+ * LIVE_QUIZ_STREAM_API_KEY and LIVE_QUIZ_STREAM_API_SECRET. Until both are set,
+ * quizzes use the live classes' account (STREAM_API_KEY / STREAM_API_SECRET),
+ * read-only: nothing here changes how live classes work. Switch accounts while
+ * no quiz is live, as a call stays on the account that created it.
  *
  * Each episode has one call, `lq-<episode id>`, on Stream's "default" call
  * type. The host and co-hosts are call admins; contestants and viewers are
@@ -18,9 +24,26 @@ const TOKEN_SECONDS = 6 * 60 * 60;
 
 const testBase = () => (process.env.NODE_ENV === 'test' ? process.env.LIVE_QUIZ_STREAM_BASE_FOR_TESTS || '' : '');
 
+/**
+ * Which GetStream account quizzes use: their own when both of its keys are set,
+ * otherwise the live classes' one. Half a pair is ignored (with a warning), so a
+ * missing secret can't leave quizzes with a key that doesn't work.
+ */
+function accountFrom(env) {
+  const own = { key: (env.LIVE_QUIZ_STREAM_API_KEY || '').trim(), secret: (env.LIVE_QUIZ_STREAM_API_SECRET || '').trim() };
+  if (own.key && own.secret) return { ...own, account: 'quiz' };
+  return { key: env.STREAM_API_KEY, secret: env.STREAM_API_SECRET, account: 'shared', halfSet: Boolean(own.key || own.secret) };
+}
+
+let warned = false;
 function keys() {
-  if (testBase()) return { key: 'lq_fake_stream_key', secret: 'lq_fake_stream_secret_for_tests_only' };
-  return { key: process.env.STREAM_API_KEY, secret: process.env.STREAM_API_SECRET };
+  if (testBase()) return { key: 'lq_fake_stream_key', secret: 'lq_fake_stream_secret_for_tests_only', account: 'test' };
+  const chosen = accountFrom(process.env);
+  if (chosen.halfSet && !warned) {
+    warned = true;
+    console.warn('[LiveQuiz] Only one of LIVE_QUIZ_STREAM_API_KEY / LIVE_QUIZ_STREAM_API_SECRET is set; quizzes use the live classes’ GetStream account until both are.');
+  }
+  return chosen;
 }
 
 const isConfigured = () => {
@@ -34,8 +57,9 @@ function getClient() {
     // Loaded on first use, like the live class service, so the module never
     // needs the SDK at boot.
     const { StreamClient } = require('@stream-io/node-sdk');
-    const { key, secret } = keys();
+    const { key, secret, account } = keys();
     client = new StreamClient(key, secret, { timeout: 8000, ...(testBase() ? { basePath: testBase() } : {}) });
+    if (account !== 'test') console.log(`[LiveQuiz] Video on ${account === 'quiz' ? 'the quiz classes’ own' : 'the live classes’'} GetStream account`);
   }
   return client;
 }
@@ -104,7 +128,28 @@ async function endCall(callId) {
   }
 }
 
+/**
+ * How many people are in the call right now, or null if Stream doesn't answer
+ * within `timeoutMs` (staff screens show a dash then; nothing waits on it).
+ */
+async function watching(callId, timeoutMs = 3000) {
+  let timer;
+  const timeout = new Promise((resolve) => {
+    timer = setTimeout(() => resolve(null), timeoutMs);
+  });
+  try {
+    const answer = await Promise.race([call(callId).get().catch(() => null), timeout]);
+    const session = answer?.call?.session;
+    if (!session) return answer ? 0 : null;
+    const byRole = Object.values(session.participants_count_by_role || {}).reduce((s, n) => s + (Number(n) || 0), 0);
+    return byRole || (session.participants?.length ?? 0) + (Number(session.anonymous_participant_count) || 0);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 module.exports = {
+  watching,
   CALL_TYPE,
   SYSTEM_USER_ID,
   isConfigured,
@@ -117,4 +162,5 @@ module.exports = {
   block,
   muteEveryone,
   endCall,
+  accountFrom,
 };

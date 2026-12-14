@@ -127,6 +127,8 @@ const toSummary = (row) => ({
   submittedAt: row.submitted_at,
   updatedAt: row.updated_at,
   version: row.version,
+  // Series: which episode this is (absent from older queries).
+  ...(row.schedule === 'series' ? { showId: row.show_id, episode: Number(row.number) } : {}),
 });
 
 const joinToken = () => crypto.randomBytes(12).toString('base64url');
@@ -307,8 +309,8 @@ async function activityOf(episodeId) {
 
 /** List query pieces: how many questions and reward points each episode has. */
 const SUMMARY_COLUMNS = `
-  e.id, e.status, e.starts_at, e.price_points, e.submitted_at, e.updated_at, e.version, e.show_id,
-  s.title, s.cover_url, s.kind, s.currency, s.host_id,
+  e.id, e.status, e.starts_at, e.price_points, e.submitted_at, e.updated_at, e.version, e.show_id, e.number,
+  s.title, s.cover_url, s.kind, s.currency, s.host_id, s.schedule,
   (SELECT COUNT(*) FROM live_quiz_episode_questions q WHERE q.episode_id = e.id) AS question_count,
   (SELECT COALESCE(SUM(CASE WHEN r.kind = 'per_correct'
                             THEN r.points * (SELECT COUNT(*) FROM live_quiz_episode_questions q2 WHERE q2.episode_id = e.id)

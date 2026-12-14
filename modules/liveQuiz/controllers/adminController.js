@@ -40,4 +40,9 @@ exports.approveClass = handle((req) => review.approve(req.user, req.params.id, r
 exports.requestClassChanges = handle((req) => review.requestChanges(req.user, req.params.id, req.body ?? {}), 'Asking for quiz class changes');
 exports.rejectClass = handle((req) => review.reject(req.user, req.params.id, req.body ?? {}), 'Rejecting a quiz class');
 exports.retryRefund = handle((req) => require('../services/refunds').retry(req.params.id), 'Retrying a quiz class refund');
+exports.liveNow = handle(() => require('../services/oversight').liveNow(), 'Reading live quizzes');
+exports.endLive = handle((req) => require('../services/oversight').endLive(req.user, req.params.id), 'Ending a live quiz');
+exports.cancelLive = handle((req) => require('../services/oversight').cancelLive(req.user, req.params.id, req.body ?? {}), 'Cancelling a live quiz');
+exports.runMoneyCheck = handle(() => require('../services/moneyCheck').runCheck(), 'Running the quiz money check');
+exports.retryPayout = handle((req) => require('../services/payouts').retry(req.params.id), 'Retrying a quiz payout');
 exports.cancelClass = handle((req) => review.cancelByStaff(req.user, req.params.id, req.body ?? {}), 'Cancelling a quiz class');

@@ -336,6 +336,51 @@ const STATEMENTS = [
   )`,
   'CREATE INDEX IF NOT EXISTS live_quiz_gifts_episode ON live_quiz_gifts (episode_id, created_at)',
   'CREATE UNIQUE INDEX IF NOT EXISTS live_quiz_gifts_once ON live_quiz_gifts (sender_id, idempotency_key)',
+
+  // ---- Step 5: paying out ----
+  // One row per ended episode once its money has been settled (or tried and
+  // failed). 'paid' is final: the payout job never runs twice for an episode.
+  `CREATE TABLE IF NOT EXISTS live_quiz_settlements (
+    episode_id UUID PRIMARY KEY REFERENCES live_quiz_episodes(id),
+    status VARCHAR(8) NOT NULL CHECK (status IN ('paid', 'failed')),
+    summary JSONB NOT NULL DEFAULT '{}',
+    attempts INTEGER NOT NULL DEFAULT 0,
+    last_error TEXT,
+    settled_at TIMESTAMPTZ,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+  )`,
+  "CREATE INDEX IF NOT EXISTS live_quiz_settlements_failed ON live_quiz_settlements (updated_at) WHERE status = 'failed'",
+  // Every wallet credit the payout made: prizes to winners, unused rewards and
+  // the registration fees to the host. The idempotency key is unique, so the
+  // same prize can never be credited twice.
+  `CREATE TABLE IF NOT EXISTS live_quiz_payouts (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    episode_id UUID NOT NULL REFERENCES live_quiz_episodes(id),
+    user_id INTEGER NOT NULL,
+    kind VARCHAR(12) NOT NULL CHECK (kind IN ('position', 'per_correct', 'team_pool', 'leftover', 'fees')),
+    position INTEGER NOT NULL DEFAULT 0,
+    team_id UUID,
+    points NUMERIC(12, 2) NOT NULL DEFAULT 0,
+    gross_minor BIGINT NOT NULL,
+    fee_minor BIGINT NOT NULL DEFAULT 0,
+    amount_minor BIGINT NOT NULL CHECK (amount_minor > 0),
+    currency VARCHAR(3) NOT NULL CHECK (currency IN ('NGN', 'USD')),
+    ledger_reference VARCHAR(80) NOT NULL,
+    idempotency_key VARCHAR(160) NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+  )`,
+  'CREATE UNIQUE INDEX IF NOT EXISTS live_quiz_payouts_once ON live_quiz_payouts (idempotency_key)',
+  'CREATE INDEX IF NOT EXISTS live_quiz_payouts_episode ON live_quiz_payouts (episode_id, user_id)',
+  'CREATE INDEX IF NOT EXISTS live_quiz_payouts_user ON live_quiz_payouts (user_id, created_at DESC)',
+  // The daily money check: one row per run, with whatever didn't add up.
+  // Read-only over the money tables; staff see the latest run.
+  `CREATE TABLE IF NOT EXISTS live_quiz_money_checks (
+    id BIGSERIAL PRIMARY KEY,
+    checked_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    checked INTEGER NOT NULL DEFAULT 0,
+    problems JSONB NOT NULL DEFAULT '[]'
+  )`,
+  'CREATE INDEX IF NOT EXISTS live_quiz_money_checks_latest ON live_quiz_money_checks (checked_at DESC)',
 ];
 
 let ready = false;
