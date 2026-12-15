@@ -180,6 +180,8 @@ async function goLive(user, episodeId) {
     return count;
   });
   const joined = await join(user, row.id);
+  // "Record the whole quiz": starts now if the host is already connected (their room retries otherwise).
+  require('./recording').autoStart(await store.loadEpisode(row.id));
   return { ...joined, warning: contestants === 0 ? 'Nobody has registered yet. You can still go live, and unused rewards go back to you.' : null };
 }
 
@@ -189,6 +191,7 @@ async function goLive(user, episodeId) {
  */
 async function finishLocked(row, { reason, actorId }, transaction) {
   const closed = await game.closeActive(row, transaction);
+  await require('./recording').stopOnEnd(row, transaction);
   await data.setLive(row.id, { status: 'ended', endedAt: new Date(), endReason: reason, pausedAt: null, pauseReason: null }, transaction);
   const progress = await data.progress(row.id, transaction);
   await store.logActivity(row.id, actorId ?? null, 'ended', { reason, played: progress.played, total: progress.total }, transaction);

@@ -13,6 +13,7 @@ const r = require('../controllers/roomController');
  *   POST /go-live  POST /end  POST /heartbeat                        host (co-host: end at the last question, heartbeat)
  *   POST /push  /pick  /skip  /open-to-all  /pause  /resume          host and co-hosts
  *   POST /cohosts  /moderate                                         host (moderate: co-hosts too)
+ *   POST /recording  GET+POST /recordings  POST /recordings/:id/public   host (recording the quiz)
  *   POST /hand  /answer                                              contestants
  *   GET /gifts  POST /gifts                                          anyone in the room
  */
@@ -71,6 +72,10 @@ router.post('/:id/pause', hostLimit, r.pause);
 router.post('/:id/resume', hostLimit, r.resume);
 router.post('/:id/cohosts', hostLimit, r.cohost);
 router.post('/:id/moderate', hostLimit, r.moderate);
+router.post('/:id/recording', hostLimit, r.recording);
+router.get('/:id/recordings', readLimit, r.recordings);
+router.post('/:id/recordings', hostLimit, r.decideRecording);
+router.post('/:id/recordings/:recordingId/public', hostLimit, r.shareRecording);
 
 router.post('/:id/hand', handLimit, r.hand);
 router.post('/:id/answer', answerLimit, r.answer);

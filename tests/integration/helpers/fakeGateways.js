@@ -19,6 +19,7 @@ const behaviour = {
   // GetStream as it can be on a busy night (the load test turns these up):
   streamDelayMs: 0, // added to every GetStream answer
   streamRefuseRate: 0, // share of quiz events turned away with 429, 0 to 1
+  streamRecordings: [], // what GET .../recordings lists ({ filename, url, session_id, start_time, end_time })
 };
 const reversed = new Set(); // Paystack payments already refunded
 // Checkouts opened through the fake, so verify can answer like the real gateway.
@@ -156,6 +157,9 @@ async function getstream(req, res, path, body) {
   if (req.method === 'POST' && (m = path.match(/^\/api\/v2\/video\/call\/([^/]+)\/([^/]+)$/))) {
     return send(res, 201, { call: { type: m[1], id: m[2], cid: `${m[1]}:${m[2]}` }, members: [], created: true, duration: '1ms' });
   }
+  if (req.method === 'GET' && /\/recordings$/.test(path)) {
+    return send(res, 200, { recordings: behaviour.streamRecordings, duration: '1ms' });
+  }
   if (req.method === 'POST' && path === '/api/v2/users') {
     return send(res, 201, { users: Object.fromEntries((Object.values(body.users || {})).map((u) => [u.id, u])), duration: '1ms' });
   }
@@ -178,6 +182,11 @@ async function startFakeGateways() {
     const key = String(req.headers.authorization || '').replace(/^Bearer\s+/i, '');
     const gateway = url.pathname.startsWith('/api/v2/') ? 'getstream' : url.pathname.startsWith('/v1/') ? 'stripe' : 'paystack';
     calls.push({ gateway, method: req.method, path: url.pathname, query: Object.fromEntries(url.searchParams), body, key });
+    if (url.pathname.startsWith('/files/')) {
+      // A recording file, as GetStream's download link serves it.
+      res.writeHead(200, { 'Content-Type': 'video/mp4' });
+      return res.end(Buffer.from(`fake video ${url.pathname}`));
+    }
     if (gateway === 'getstream') return getstream(req, res, url.pathname, body);
     return gateway === 'stripe' ? stripe(req, res, url.pathname, body) : paystack(req, res, url.pathname, body, req.url);
   });
@@ -199,6 +208,7 @@ function resetFakeGateways() {
   behaviour.stripeRefund = 'accept';
   behaviour.streamDelayMs = 0;
   behaviour.streamRefuseRate = 0;
+  behaviour.streamRecordings = [];
 }
 
 // ---------- Webhooks, signed the way each gateway signs them ----------

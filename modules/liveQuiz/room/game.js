@@ -57,7 +57,8 @@ async function push(user, episodeId, { questionId } = {}) {
     assertRunsGame(role);
     const active = await data.activeRound(row.id, { transaction, lock: true });
     const question = await data.nextQuestion(row.id, typeof questionId === 'string' && questionId ? questionId : null, transaction);
-    const block = rules.pushBlock({ status: row.status, paused: Boolean(row.paused_at), activeRound: active, nextQuestion: question });
+    const playersJoined = await data.playersJoined(row.id, transaction);
+    const block = rules.pushBlock({ status: row.status, paused: Boolean(row.paused_at), activeRound: active, nextQuestion: question, playersJoined });
     if (block) throw conflict(block);
 
     const { pushed } = await data.progress(row.id, transaction);

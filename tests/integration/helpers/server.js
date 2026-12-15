@@ -82,6 +82,7 @@ function serverEnv() {
     // can raise the video trouble alert. A short watch window keeps that from
     // muting the alert for the GetStream test minutes later.
     LIVE_QUIZ_TROUBLE_WINDOW_MS_FOR_TESTS: '60000',
+    LIVE_QUIZ_RECORDINGS_FOR_TESTS: 'memory',
     MUX_TOKEN_ID: 'placeholder',
     MUX_TOKEN_SECRET: 'placeholder',
     ADMIN_APP_URL: 'http://localhost:3101',

@@ -626,3 +626,104 @@ describe('most quizzes live at once', () => {
     }
   });
 });
+
+describe('nobody to play', () => {
+  test('Push waits until a contestant comes into the room; hosts see how many have', async () => {
+    const q = await openQuiz();
+    const signedUp = await player('Late');
+    expect((await as(signedUp).post(`/classes/${q.id}/register`)).status).toBe(200);
+    const live = await room(host, q.id).act('go-live');
+    expect(live.body.data.state.playersJoined).toBe(0);
+
+    const refused = await room(host, q.id).act('push');
+    expect(refused.status).toBe(409);
+    expect(refused.body.message).toMatch(/Nobody has joined to play yet/);
+    // A viewer doesn't count.
+    await room(await player('Watcher'), q.id).join();
+    expect((await room(host, q.id).act('push')).status).toBe(409);
+
+    await room(signedUp, q.id).join();
+    expect((await room(host, q.id).state()).body.data.playersJoined).toBe(1);
+    expect((await room(host, q.id).act('push')).status).toBe(200);
+    // Only hosts are told.
+    expect((await room(signedUp, q.id).state()).body.data).not.toHaveProperty('playersJoined');
+  });
+});
+
+describe('recording', () => {
+  const file = (id, name, minutes = 3) => ({
+    filename: name,
+    url: `${require('./helpers/config').config.fakeGatewayUrl}/files/${name}`,
+    session_id: 'session-1',
+    start_time: new Date(Date.now() - minutes * 60_000).toISOString(),
+    end_time: new Date().toISOString(),
+  });
+
+  test('the host records the whole quiz or parts of it; everyone sees it; it stops at the end', async () => {
+    const q = await liveQuiz();
+    expect((await room(q.a, q.id).act('recording', { action: 'start' })).status).toBe(403);
+
+    const started = await room(host, q.id).act('recording', { action: 'start' });
+    expect(started.status).toBe(200);
+    expect(started.body.data).toMatchObject({ mode: 'manual', on: true, since: expect.any(String) });
+    expect(streamCalls(/recordings\/composite\/start$/)).toHaveLength(1);
+    expect((await room(q.a, q.id).state()).body.data.recording).toMatchObject({ on: true });
+    expect(eventsOf(q.id).some((e) => e.type === 'recording' && e.recording.on)).toBe(true);
+
+    const stopped = await room(host, q.id).act('recording', { action: 'stop' });
+    expect(stopped.body.data).toMatchObject({ mode: 'manual', on: false });
+    expect(streamCalls(/recordings\/composite\/stop$/)).toHaveLength(1);
+
+    // The whole quiz: starts at once while live, and the end stops it.
+    const full = await room(host, q.id).act('recording', { action: 'mode', mode: 'full' });
+    expect(full.body.data).toMatchObject({ mode: 'full', on: true });
+    expect((await room(host, q.id).act('end')).status).toBe(200);
+    const [row] = (await query('SELECT recording_since FROM live_quiz_episodes WHERE id = $1', [q.id])).rows;
+    expect(row.recording_since).toBeNull();
+    expect(await eventually(() => streamCalls(/recordings\/composite\/stop$/).length === 2, 5000)).toBe(true);
+  });
+
+  test('choosing the whole quiz in the lobby starts it on going live', async () => {
+    const q = await openQuiz();
+    await registered(q.id, 'Ada');
+    const chosen = await room(host, q.id).act('recording', { action: 'mode', mode: 'full' });
+    expect(chosen.body.data).toMatchObject({ mode: 'full', on: false });
+    expect((await room(host, q.id).act('recording', { action: 'start' })).status).toBe(409); // not live yet
+    await room(host, q.id).act('go-live');
+    expect(await eventually(async () => (await room(host, q.id).state()).body.data.recording.on, 5000)).toBe(true);
+  });
+
+  test('preview, save or discard, then share a saved one on the quiz page', async () => {
+    const q = await liveQuiz();
+    await room(host, q.id).act('recording', { action: 'start' });
+    behaviour.streamRecordings = [file(q.id, `part-one-${RUN}.mp4`, 5), file(q.id, `part-two-${RUN}.mp4`, 2)];
+
+    const listed = await room(host, q.id).state().then(() => as(host).get(`/room/${q.id}/recordings`));
+    expect(listed.status).toBe(200);
+    expect(listed.body.data.canSave).toBe(true);
+    expect(listed.body.data.recordings).toHaveLength(2);
+    expect(listed.body.data.recordings[0]).toMatchObject({ status: 'ready', previewUrl: expect.stringContaining('/files/part-one'), seconds: expect.any(Number) });
+    expect((await as(q.a).get(`/room/${q.id}/recordings`)).status).toBe(403);
+
+    const discarded = await room(host, q.id).act('recordings', { filename: `part-two-${RUN}.mp4`, action: 'discard' });
+    expect(discarded.body.data.recordings.map((r) => r.filename)).toEqual([`part-one-${RUN}.mp4`]);
+
+    await room(host, q.id).act('recordings', { filename: `part-one-${RUN}.mp4`, action: 'save' });
+    expect(
+      await eventually(async () => (await as(host).get(`/room/${q.id}/recordings`)).body.data.recordings[0]?.status === 'saved', 5000)
+    ).toBe(true);
+    const saved = (await as(host).get(`/room/${q.id}/recordings`)).body.data.recordings[0];
+    expect(saved).toMatchObject({ id: expect.any(String), url: expect.stringContaining('quiz-recordings'), isPublic: false });
+    expect((await room(host, q.id).act('recordings', { filename: 'missing.mp4', action: 'save' })).status).toBe(404);
+
+    // Private until the host shares it.
+    await query("UPDATE live_quiz_episodes SET status = 'ended', ended_at = NOW() WHERE id = $1", [q.id]);
+    expect((await as(q.a).get(`/public/classes/${q.id}`)).body.data.replays).toEqual([]);
+    const shared = await room(host, q.id).act(`recordings/${saved.id}/public`, { public: true });
+    expect(shared.body.data.isPublic).toBe(true);
+    expect((await as(q.a).get(`/public/classes/${q.id}`)).body.data.replays).toEqual([
+      expect.objectContaining({ id: saved.id, url: saved.url }),
+    ]);
+    expect((await room(host, q.id).act('recordings/00000000-0000-0000-0000-000000000000/public', { public: true })).status).toBe(404);
+  });
+});

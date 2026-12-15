@@ -102,12 +102,17 @@ async function snapshot(row, { userId, role, member, shared = false }) {
   // The host sees the next question in the lobby too, to get ready.
   const next = runs && ['open', 'live'].includes(row.status) ? await data.nextQuestion(row.id) : null;
   const me = standing.people.find((p) => Number(p.userId) === Number(userId));
+  // Hosts see how many contestants have come in: Push waits for at least one.
+  const playersJoined = runs && ['open', 'live'].includes(row.status) ? await data.playersJoined(row.id) : undefined;
+  const { posterOf } = require('../services/store');
 
   return {
     id: row.id,
     status: row.status,
     title: row.title,
     coverUrl: row.cover_url,
+    poster: posterOf(row),
+    recording: require('./recording').stateOf(row),
     kind: row.kind,
     startsAt: iso(row.starts_at),
     liveAt: iso(row.live_at),
@@ -135,7 +140,7 @@ async function snapshot(row, { userId, role, member, shared = false }) {
       attempted: Boolean(myAttempt),
       teamId: me?.teamId ?? null,
     },
-    ...(runs ? { runSheet: runSheet({ current: active ? question : null, next, played: progress.played, total: progress.total }) } : {}),
+    ...(runs ? { runSheet: runSheet({ current: active ? question : null, next, played: progress.played, total: progress.total }), playersJoined } : {}),
     seq: Number(row.event_seq ?? 0),
     serverTime: new Date().toISOString(),
   };
