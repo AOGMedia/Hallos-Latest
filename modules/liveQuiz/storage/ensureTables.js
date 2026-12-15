@@ -394,6 +394,30 @@ const STATEMENTS = [
   // The nightly clean-up clears these by quiz (services/prune.js).
   'CREATE INDEX IF NOT EXISTS live_quiz_hands_episode ON live_quiz_hands (episode_id)',
   'CREATE INDEX IF NOT EXISTS live_quiz_attempts_episode ON live_quiz_attempts (episode_id)',
+  // Recording: what the host chose ('off', 'full' = the whole quiz, 'manual' =
+  // only the parts they start), and whether it's recording right now.
+  "ALTER TABLE live_quiz_episodes ADD COLUMN IF NOT EXISTS record_mode VARCHAR(10) NOT NULL DEFAULT 'off'",
+  'ALTER TABLE live_quiz_episodes ADD COLUMN IF NOT EXISTS recording_since TIMESTAMPTZ',
+  // One row per recording file the host saved or threw away. Files the host
+  // hasn't decided on yet aren't here: they're read from GetStream. 'saving'
+  // copies the file to our storage (retried by the sweeper), then 'saved'.
+  `CREATE TABLE IF NOT EXISTS live_quiz_recordings (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    episode_id UUID NOT NULL REFERENCES live_quiz_episodes(id) ON DELETE CASCADE,
+    filename VARCHAR(255) NOT NULL,
+    status VARCHAR(10) NOT NULL CHECK (status IN ('saving', 'saved', 'failed', 'discarded')),
+    is_public BOOLEAN NOT NULL DEFAULT false,
+    storage_key VARCHAR(500),
+    url VARCHAR(1000),
+    started_at TIMESTAMPTZ,
+    ended_at TIMESTAMPTZ,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    last_error VARCHAR(500),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    saved_at TIMESTAMPTZ,
+    UNIQUE (episode_id, filename)
+  )`,
+  "CREATE INDEX IF NOT EXISTS live_quiz_recordings_saving ON live_quiz_recordings (created_at) WHERE status = 'saving'",
 ];
 
 let ready = false;

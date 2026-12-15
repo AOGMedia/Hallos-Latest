@@ -76,6 +76,8 @@ describe('push', () => {
     expect(rules.pushBlock({ ...ok, paused: true })).toMatch('Resume');
     expect(rules.pushBlock({ ...ok, activeRound: { status: 'open' } })).toMatch('Finish or skip');
     expect(rules.pushBlock({ ...ok, nextQuestion: null })).toMatch('Every question');
+    expect(rules.pushBlock({ ...ok, playersJoined: 0 })).toMatch('Nobody has joined');
+    expect(rules.pushBlock({ ...ok, playersJoined: 1 })).toBeNull();
   });
 });
 

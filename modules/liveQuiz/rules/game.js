@@ -70,11 +70,13 @@ function liveAtOnceBlock({ liveNow, max }) {
 }
 
 /** Why the host can't push a question now, or null. */
-function pushBlock({ status, paused, activeRound, nextQuestion }) {
+function pushBlock({ status, paused, activeRound, nextQuestion, playersJoined }) {
   if (status !== 'live') return 'The quiz isn’t live.';
   if (paused) return 'Resume the quiz first.';
   if (activeRound) return 'Finish or skip the current question first.';
   if (!nextQuestion) return 'Every question has been played. End the quiz to show the results.';
+  // Left out (older callers): no check. Zero: nobody has come in to play yet.
+  if (playersJoined === 0) return 'Nobody has joined to play yet. Wait for a contestant to come into the room.';
   return null;
 }
 

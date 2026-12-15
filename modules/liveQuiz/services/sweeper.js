@@ -75,6 +75,12 @@ async function sweep() {
     if (isReady()) await require('./payouts').settleDue();
   } catch (error) {
     console.error('[LiveQuiz] Payout sweep failed:', error.message);
+  }
+  try {
+    // Saved recordings still copying to our storage (after a restart or a failed try).
+    if (isReady()) await require('../room/recording').saveDue();
+  } catch (error) {
+    console.error('[LiveQuiz] Recording copies failed:', error.message);
   } finally {
     running = false;
   }

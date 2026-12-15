@@ -172,6 +172,55 @@ const block = (callId, userId) => call(callId).blockUser({ user_id: String(userI
 const muteEveryone = (callId, byUserId) =>
   call(callId).muteUsers({ mute_all_users: true, audio: true, muted_by_id: String(byUserId) });
 
+// ---------------------------------------------------------------- recording
+// GetStream records the call itself (cameras and voices, in its own layout),
+// not the website's question card. Files stay on GetStream for a limited time
+// behind expiring links; the host's saved ones are copied to our storage.
+const RECORDING_TYPE = 'composite';
+
+/** Starts recording. Already running counts as started. */
+async function startRecording(callId) {
+  try {
+    await withRetry(() => call(callId).startRecording({ recording_type: RECORDING_TYPE }));
+  } catch (error) {
+    if (/already/i.test(error.message || '')) return;
+    throw error;
+  }
+}
+
+/** Stops recording. Not running counts as stopped. */
+async function stopRecording(callId) {
+  try {
+    await withRetry(() => call(callId).stopRecording({ recording_type: RECORDING_TYPE }));
+  } catch (error) {
+    if (/not (being )?record|egress is not running|no active|not.?found/i.test(error.message || '')) return;
+    throw error;
+  }
+}
+
+/** The call's finished recordings, with fresh (expiring) links. None if the call is gone. */
+async function listRecordings(callId) {
+  try {
+    const answer = await withRetry(() => call(callId).listRecordings());
+    return (answer.recordings || []).map((r) => ({
+      filename: r.filename,
+      url: r.url,
+      session: r.session_id ?? null,
+      startedAt: r.start_time ?? null,
+      endedAt: r.end_time ?? null,
+    }));
+  } catch (error) {
+    if (/not.?found/i.test(error.message || '') || Number(error?.metadata?.responseCode) === 404) return [];
+    throw error;
+  }
+}
+
+/** Removes a recording from GetStream (best effort; it expires there anyway). */
+async function deleteRecording(callId, session, filename) {
+  if (!session) return;
+  await call(callId).deleteRecording({ session, filename });
+}
+
 async function endCall(callId) {
   try {
     await call(callId).end();
@@ -202,6 +251,10 @@ async function watching(callId, timeoutMs = 3000) {
 
 module.exports = {
   watching,
+  startRecording,
+  stopRecording,
+  listRecordings,
+  deleteRecording,
   CALL_TYPE,
   SYSTEM_USER_ID,
   isConfigured,

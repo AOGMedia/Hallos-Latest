@@ -123,6 +123,8 @@ async function detail(user, id, { team } = {}) {
     store.select('SELECT kind, position, points FROM live_quiz_rewards WHERE episode_id = :id ORDER BY kind, position', { id }),
     registrations.mine(user, id),
   ]);
+  // Recordings the host saved and made public, once it's over.
+  const replays = row.status === 'ended' ? await require('../room/recording').replaysOf(id).catch(() => []) : [];
   const joining = team ? teams.find((t) => t.join_token === team) : null;
 
   return {
@@ -137,6 +139,7 @@ async function detail(user, id, { team } = {}) {
     },
     teams: teams.map((t) => ({ id: t.id, name: t.name, badge: t.badge, colour: t.colour, cap: t.cap, members: t.members })),
     joiningTeam: joining ? { id: joining.id, name: joining.name, colour: joining.colour } : null,
+    replays,
     pointsName: setting('currency_name'),
     pointsShort: setting('currency_short'),
     // The entry fee in each currency, exactly as registering charges it (null when free).

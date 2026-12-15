@@ -31,5 +31,14 @@ exports.results = handle((req) => room.results(req.user, req.params.id), 'Readin
 exports.cohost = handle((req) => room.setCohost(req.user, req.params.id, { userId: req.body?.userId, on: req.body?.on !== false }), 'Choosing a co-host');
 exports.moderate = handle((req) => room.moderate(req.user, req.params.id, req.body), 'Moderating a quiz room');
 
+const recording = require('../room/recording');
+exports.recording = handle((req) => recording.control(req.user, req.params.id, req.body ?? {}), 'Recording a quiz');
+exports.recordings = handle((req) => recording.list(req.user, req.params.id), 'Reading quiz recordings');
+exports.decideRecording = handle((req) => recording.decide(req.user, req.params.id, req.body ?? {}), 'Saving a quiz recording');
+exports.shareRecording = handle(
+  (req) => recording.setPublic(req.user, req.params.id, req.params.recordingId, req.body?.public === true),
+  'Sharing a quiz recording'
+);
+
 exports.gifts = handle((req) => gifts.catalogue(req.user, req.params.id), 'Reading quiz gifts');
 exports.sendGift = handle((req) => gifts.send(req.user, req.params.id, req.body), 'Sending a quiz gift');

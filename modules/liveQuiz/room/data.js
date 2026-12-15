@@ -57,6 +57,18 @@ async function setMember(episodeId, userId, fields, transaction) {
   );
 }
 
+/** Contestants who have come into the room to play (registered, with a seat, not removed or made co-host). */
+async function playersJoined(episodeId, transaction) {
+  const [{ count }] = await select(
+    `SELECT COUNT(*)::int AS count FROM live_quiz_room_members m
+       JOIN live_quiz_registrations r ON r.episode_id = m.episode_id AND r.user_id = m.user_id AND r.status = 'confirmed'
+      WHERE m.episode_id = :episodeId AND m.seat IS NOT NULL AND NOT m.removed AND NOT m.cohost`,
+    { episodeId },
+    transaction
+  );
+  return count;
+}
+
 const touchMember = (episodeId, userId) =>
   run('UPDATE live_quiz_room_members SET last_seen_at = NOW() WHERE episode_id = :episodeId AND user_id = :userId', { episodeId, userId });
 
@@ -215,6 +227,7 @@ module.exports = {
   upsertMember,
   setMember,
   touchMember,
+  playersJoined,
   cohostsOf,
   mutedOf,
   activeRound,
