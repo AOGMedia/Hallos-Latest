@@ -68,6 +68,7 @@ const { ensureRecordingPreferences } = require('./utils/ensureRecordingPreferenc
 const { ensureClassFeedback } = require('./utils/ensureClassFeedback');
 const { ensureVideoDrafts } = require('./utils/ensureVideoDrafts');
 const liveQuiz = require('./modules/liveQuiz');
+const scaloo = require('./modules/scaloo');
 const staffActionLogger = require('./middleware/staffActionLogger');
 const LiveClassCleanupService = require('./services/liveClassCleanupService');
 const emailSchedulerService = require('./services/emailSchedulerService');
@@ -244,6 +245,8 @@ app.use('/api/notifications', require('./routes/notificationRoutes'));
 app.use('/api/class-feedback', require('./routes/classFeedbackRoutes'));
 // Quiz live classes: a self-contained module (modules/liveQuiz/README.md).
 app.use('/api/live-quiz', liveQuiz.router);
+// The marketing agency's lead exchange: POST /v1/leads and /v1/leads/status (modules/scaloo/README.md).
+app.use('/v1', scaloo.router);
 app.use('/uploads', express.static('uploads'));
 
 app.use('/videos', videoRoutes);
@@ -313,6 +316,8 @@ sequelize.sync({ force: false })
   .then(() => ensureVideoDrafts())
   // Same: without it quiz classes say they're unavailable; nothing else changes.
   .then(() => liveQuiz.ensure())
+  // Same: without it the agency lead endpoints fail; nothing else changes.
+  .then(() => scaloo.ensure())
   .then(() => {
     const server = app.listen(PORT, () => {
       console.log(`Server running on http://localhost:${PORT}`);
@@ -349,6 +354,9 @@ sequelize.sync({ force: false })
 
       // Quiz classes: cancels quizzes that ran out of time (never throws).
       liveQuiz.start();
+
+      // Agency leads: records signup / first content / first payment milestones (never throws).
+      scaloo.start();
 
       // Emails feedback links to people who joined, a little after each class ends.
       try {
