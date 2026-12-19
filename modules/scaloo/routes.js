@@ -1,5 +1,5 @@
 const express = require('express');
-const { getCipher } = require('./cipher');
+const { getCipher, openEnvelope } = require('./cipher');
 const { saveLead, leadStatus } = require('./leads');
 
 const router = express.Router();
@@ -10,12 +10,12 @@ const router = express.Router();
  * request or the decrypted lead is ever logged.
  */
 const secure = (handler, after) => async (req, res) => {
-  const cipher = getCipher();
-  if (!cipher) return res.sendStatus(503);
+  if (!getCipher()) return res.sendStatus(503);
 
   let input;
+  let cipher;
   try {
-    input = cipher.decrypt(req.body);
+    ({ data: input, cipher } = openEnvelope(req.body));
   } catch {
     return res.sendStatus(400);
   }

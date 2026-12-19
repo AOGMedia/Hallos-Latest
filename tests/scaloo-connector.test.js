@@ -147,7 +147,8 @@ describe('reading a lead', () => {
     expect(lead.whatsappNumber).toBeNull();
     expect(lead.email).toBeNull();
     expect(() => extractLead({ sl_cid: 'b' })).toThrow('invalid lead_id');
-    expect(() => extractLead({ lead_id: 'a' })).toThrow('invalid sl_cid');
+    expect(extractLead({ lead_id: 'a', sl_cid: null }).slCid).toBe('');
+    expect(() => extractLead({ lead_id: 'a', sl_cid: 'x'.repeat(65) })).toThrow('invalid sl_cid');
     expect(() => extractLead({ type: 'status', lead_id: 'a', sl_cid: 'b' })).toThrow('not a lead');
   });
 
@@ -220,6 +221,35 @@ describe('POST /v1/leads', () => {
     delete process.env.SCALOO_SECRET_KEY;
     cipherModule.reset();
     expect((await send(envelope)).status).toBe(503);
+  });
+});
+
+describe('a sender that keys on the SHA-256 of the key text', () => {
+  const hashedKey = () => crypto.createHash('sha256').update(TEST_KEY).digest();
+  const theirSeal = (body) => {
+    const iv = crypto.randomBytes(12);
+    const c = crypto.createCipheriv('aes-256-gcm', hashedKey(), iv);
+    const ct = Buffer.concat([c.update(JSON.stringify({ ...body, ts: Date.now() })), c.final()]);
+    return { iv: iv.toString('base64'), ciphertext: ct.toString('base64'), tag: c.getAuthTag().toString('base64') };
+  };
+  const theirOpen = ({ iv, ciphertext, tag }) => {
+    const d = crypto.createDecipheriv('aes-256-gcm', hashedKey(), Buffer.from(iv, 'base64'));
+    d.setAuthTag(Buffer.from(tag, 'base64'));
+    return JSON.parse(Buffer.concat([d.update(Buffer.from(ciphertext, 'base64')), d.final()]).toString());
+  };
+
+  it('is accepted, with a null sl_cid, and can read the reply', async () => {
+    sequelize.query.mockResolvedValueOnce([[{ lead_id: SAMPLE.lead_id }], {}]);
+    const res = await request(app).post('/v1/leads').send(theirSeal({ ...SAMPLE, sl_cid: null, test: true }));
+    expect(res.status).toBe(200);
+    expect(theirOpen(res.body)).toMatchObject({ lead_id: SAMPLE.lead_id, status: 'accepted' });
+    expect(sequelize.query.mock.calls[0][1].replacements.slCid).toBe('');
+  });
+
+  it('gets sl_cid back as null from the status query', async () => {
+    sequelize.query.mockResolvedValueOnce([{ lead_id: 'A', sl_cid: '' }]).mockResolvedValueOnce([]);
+    const res = await request(app).post('/v1/leads/status').send(theirSeal({ lead_ids: ['A'] }));
+    expect(theirOpen(res.body).results).toEqual([{ lead_id: 'A', found: true, sl_cid: null, events: [] }]);
   });
 });
 

@@ -52,7 +52,7 @@ async function leadStatus({ lead_ids: ids } = {}) {
   return {
     results: ids.map((id) =>
       known.has(id)
-        ? { lead_id: id, found: true, sl_cid: known.get(id), events: eventsByLead[id] || [] }
+        ? { lead_id: id, found: true, sl_cid: known.get(id) || null, events: eventsByLead[id] || [] }
         : { lead_id: id, found: false }
     )
   };

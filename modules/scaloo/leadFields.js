@@ -70,7 +70,7 @@ const parseDate = (value) => {
   return Number.isNaN(date.getTime()) ? null : date;
 };
 
-/** The lead to store, or a 400 when it has no usable id. Never rejects a lead for a missing or odd answer. */
+/** The lead to store, or a 400 when it has no usable lead_id. Never rejects a lead for a missing or odd answer. */
 function extractLead(input) {
   if (!input || typeof input !== 'object') throw bad('invalid lead');
   if (input.type !== undefined && input.type !== 'lead') throw bad('not a lead');
@@ -78,7 +78,8 @@ function extractLead(input) {
   const leadId = plain(input.lead_id);
   const slCid = plain(input.sl_cid);
   if (!leadId || leadId.length > 64) throw bad('invalid lead_id');
-  if (!slCid || slCid.length > 64) throw bad('invalid sl_cid');
+  // Scaloo sends sl_cid: null on leads it has no attribution id for (their test leads, for one).
+  if (slCid.length > 64) throw bad('invalid sl_cid');
 
   const found = {
     fullName: plain(input.full_name),
