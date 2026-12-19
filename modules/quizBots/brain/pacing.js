@@ -1,0 +1,62 @@
+/**
+ * When the AI player sends each answer. Pure: give it the times, it gives the
+ * moment. The aim is a game that feels like two people playing side by side:
+ * the AI answers the question the player is looking at, not racing ahead to
+ * finish in thirty seconds.
+ *
+ * How the quiz app paces a person (pages/Gameplay.tsx):
+ *   - the first question shows after the challenge intro (about INTRO_MS after the match starts)
+ *   - each question runs QUESTION_MS; then the answer shows for REVEAL_MS before the next one
+ *
+ * How the server judges an answer (lobbyService.submitAnswer): each player's
+ * clock for a question starts at their own previous answer (or the match
+ * start), and an answer more than 12 s later is turned into a timeout. So the
+ * AI never answers later than CLOCK_CAP_MS after its own previous answer: it
+ * waits for the player, but only as long as a person could.
+ */
+const INTRO_MS = 5000;
+const REVEAL_MS = 2000;
+const QUESTION_MS = 10000;
+const CLOCK_CAP_MS = 11000; // the server allows 12 s; this leaves room for a slow database
+const MIN_REACTION_MS = 900;
+
+/**
+ * @param index            the question the AI answers next (0-based)
+ * @param startedAt        when the match started (ms)
+ * @param lastBotAnswerAt  when the AI's previous answer was recorded (ms), for index > 0
+ * @param humanAnsweredAt  when the player answered each question (ms), by index; missing = not yet
+ * @param step             this question's plan step ({ option, thinkMs })
+ * @returns { dueAt, viewAt, waitingForPlayer }
+ *          viewAt: when the AI "sees" the question. While waiting for the player it is the
+ *          AI's own moment (its previous answer plus the reveal), for reporting the time.
+ *          waitingForPlayer: the player hasn't reached this question yet; dueAt is then
+ *          the latest moment the AI can wait, and it is recomputed once the player answers.
+ */
+function answerDueAt({ index, startedAt, lastBotAnswerAt, humanAnsweredAt = [], step }) {
+  const ownClockStart = index === 0 ? startedAt : lastBotAnswerAt;
+  const cap = ownClockStart + CLOCK_CAP_MS;
+  const ownView = index === 0 ? startedAt + INTRO_MS : lastBotAnswerAt + REVEAL_MS;
+
+  const humanPrevious = index === 0 ? null : humanAnsweredAt[index - 1];
+  const humanView = index === 0 ? startedAt + INTRO_MS : (Number.isFinite(humanPrevious) ? humanPrevious + REVEAL_MS : null);
+
+  // The player is still on an earlier question: the AI waits as long as a person could, then moves on.
+  if (humanView === null) return { dueAt: cap, viewAt: ownView, waitingForPlayer: true };
+
+  const viewAt = Math.max(ownView, humanView);
+  const wanted = step.option === 'timeout' ? viewAt + QUESTION_MS : viewAt + (step.thinkMs || 0);
+  const dueAt = Math.max(Math.min(wanted, cap), Math.min(ownView + MIN_REACTION_MS, cap));
+  return { dueAt, viewAt: Math.min(viewAt, dueAt), waitingForPlayer: false };
+}
+
+/**
+ * The seconds a person's app would have reported for this answer: the quiz app
+ * sends whole seconds since the question appeared. The AI sends the same, so
+ * the server scores both sides exactly alike.
+ */
+function reportedSeconds(answeredAt, viewAt) {
+  if (!Number.isFinite(viewAt)) return 0;
+  return Math.min(10, Math.max(0, Math.floor((answeredAt - viewAt) / 1000)));
+}
+
+module.exports = { answerDueAt, reportedSeconds, INTRO_MS, REVEAL_MS, QUESTION_MS, CLOCK_CAP_MS, MIN_REACTION_MS };

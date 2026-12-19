@@ -69,6 +69,7 @@ const { ensureClassFeedback } = require('./utils/ensureClassFeedback');
 const { ensureVideoDrafts } = require('./utils/ensureVideoDrafts');
 const liveQuiz = require('./modules/liveQuiz');
 const scaloo = require('./modules/scaloo');
+const quizBots = require('./modules/quizBots');
 const staffActionLogger = require('./middleware/staffActionLogger');
 const LiveClassCleanupService = require('./services/liveClassCleanupService');
 const emailSchedulerService = require('./services/emailSchedulerService');
@@ -222,6 +223,9 @@ app.use('/api/feedback', feedbackRoutes);
 app.use('/api/ugc', ugcRoutes);
 app.use('/api/referral', referralRoutes);
 app.use('/api/admin/live-series', sessionRecordingRoutes);
+// AI players in the 1v1 quiz lobby: a self-contained module (modules/quizBots/README.md).
+// Mounted before /api/quiz so that router's catch-all middleware never sees these paths.
+app.use('/api/quiz/ai', quizBots.router);
 app.use('/api/quiz', quizRoutes);
 app.use('/api/freebies', freebieRoutes);
 app.use('/api/coupons', couponRoutes);
@@ -318,6 +322,8 @@ sequelize.sync({ force: false })
   .then(() => liveQuiz.ensure())
   // Same: without it the agency lead endpoints fail; nothing else changes.
   .then(() => scaloo.ensure())
+  // Same: without it the quiz lobby simply shows no AI players.
+  .then(() => quizBots.ensure())
   .then(() => {
     const server = app.listen(PORT, () => {
       console.log(`Server running on http://localhost:${PORT}`);
@@ -357,6 +363,9 @@ sequelize.sync({ force: false })
 
       // Agency leads: records signup / first content / first payment milestones (never throws).
       scaloo.start();
+
+      // AI players: plays the AI side of practice games, and picks them up after a restart (never throws).
+      quizBots.start();
 
       // Emails feedback links to people who joined, a little after each class ends.
       try {
