@@ -118,6 +118,8 @@ async function guardedRun() {
   try {
     const recorded = await runOnce();
     if (recorded) console.log(`[Scaloo] recorded ${recorded} new milestone(s)`);
+    // Only the started job sends, so tests and one-off scripts never post to Scaloo.
+    if (timer) await require('./push').pushOnce();
   } catch (error) {
     console.error('[Scaloo] milestone run failed:', error.message);
   } finally {

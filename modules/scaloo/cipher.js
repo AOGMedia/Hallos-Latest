@@ -43,6 +43,12 @@ const getCipher = () => {
   return loaded.ciphers[0] || null;
 };
 
+/** For messages we start ourselves: the reading of the key that Scaloo's own system uses. */
+const getOutboundCipher = () => {
+  getCipher();
+  return loaded.ciphers[1] || null;
+};
+
 /** Decrypts a request with either reading of the key; `cipher` is the one to answer with. */
 const openEnvelope = (envelope) => {
   getCipher();
@@ -66,4 +72,4 @@ const reset = () => {
   loaded = undefined;
 };
 
-module.exports = { getCipher, openEnvelope, disabledReason, reset };
+module.exports = { getCipher, getOutboundCipher, openEnvelope, disabledReason, reset };
