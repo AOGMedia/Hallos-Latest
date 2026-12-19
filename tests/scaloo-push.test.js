@@ -84,6 +84,19 @@ it('stops after five failures in a row', async () => {
   expect(global.fetch).toHaveBeenCalledTimes(5);
 });
 
+it('names the site beside the sealed message once SCALOO_SITE is set', async () => {
+  process.env.SCALOO_SITE = ' example-site ';
+  rows = [row(1, 'lead-a', 'creator_signed_up')];
+
+  await pushOnce();
+
+  const body = JSON.parse(global.fetch.mock.calls[0][1].body);
+  delete process.env.SCALOO_SITE;
+  expect(Object.keys(body)).toEqual(['site', 'iv', 'ciphertext', 'tag']);
+  expect(body.site).toBe('example-site');
+  expect(theirOpen(body).lead_id).toBe('lead-a');
+});
+
 it('sends nothing without a key', async () => {
   delete process.env.SCALOO_SECRET_KEY;
   cipherModule.reset();
