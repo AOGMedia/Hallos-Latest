@@ -53,6 +53,13 @@ const ALERTS = {
     path: '/quiz-classes?tab=live',
     action: 'Open quiz classes',
   },
+  'quizbots.ai_unavailable': {
+    label: 'AI players can’t reach any AI service',
+    description: 'Every free AI service has been busy, used up or refusing for 10 minutes. AI players keep playing with their built-in brain.',
+    permission: 'quiz.manage',
+    path: '/settings',
+    action: 'Open settings',
+  },
 };
 
 const select = (sql, replacements) => sequelize.query(sql, { replacements, type: QueryTypes.SELECT });

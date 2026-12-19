@@ -26,4 +26,11 @@ const start = handle(async (req) => {
 
 const summary = handle((req) => matchSummary(req.params.id, req.user.id), 'AI game summary');
 
-module.exports = { opponents, start, summary };
+// Staff only (routes.js guards these with a permission).
+const adminHealth = handle(() => require('../services/health').health(), 'AI players health');
+const adminToCheck = handle(async (req) => {
+  const limit = Math.min(200, Math.max(1, Number.parseInt(req.query.limit, 10) || 50));
+  return { questions: await require('../services/health').toCheck(limit) };
+}, 'AI answers to check');
+
+module.exports = { opponents, start, summary, adminHealth, adminToCheck };

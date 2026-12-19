@@ -28,6 +28,10 @@ const DEFINITIONS = [
     min: 1, max: 5000, default: () => 200,
     help: 'Protects the server on busy nights. Above this, players are told every AI player is in a game and to try again in a minute.',
   },
+  {
+    key: 'quiz_bots_llm_enabled', label: 'Use real AI to answer', type: 'switch', default: () => false,
+    help: 'On: free AI services (Groq, Gemini, OpenRouter, Cloudflare) answer each question once, in the background, and AI players use those answers. Only the question and its options are sent. Off, or when the services are busy, AI players use their built-in brain. Players never notice the difference.',
+  },
 ];
 
 // Never stops the server from booting: if this fails, only AI players are affected.

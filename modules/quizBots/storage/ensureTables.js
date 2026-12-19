@@ -41,6 +41,40 @@ const STATEMENTS = [
   // The hourly limit per player, and the count of games running now.
   'CREATE INDEX IF NOT EXISTS quiz_bot_matches_human_recent ON quiz_bot_matches (human_user_id, created_at DESC)',
   "CREATE INDEX IF NOT EXISTS quiz_bot_matches_active ON quiz_bot_matches (lease_until) WHERE status = 'active'",
+
+  // What a real AI answered for each question, asked once and kept. content_hash
+  // is md5 of the question text and options when it was asked: an edited
+  // question no longer matches, so it is asked again. answer is NULL when the
+  // AI couldn't answer it; next_try_at spaces out the retries.
+  `CREATE TABLE IF NOT EXISTS quiz_bot_knowledge (
+    question_id UUID PRIMARY KEY REFERENCES quiz_questions(id) ON DELETE CASCADE,
+    content_hash CHAR(32) NOT NULL,
+    answer VARCHAR(1),
+    confidence REAL,
+    lane VARCHAR(120),
+    attempts SMALLINT NOT NULL DEFAULT 0,
+    next_try_at TIMESTAMPTZ,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+  )`,
+
+  // Requests sent to each AI provider and model per day (UTC), shared by every
+  // server, so the free daily allowances are never overrun.
+  `CREATE TABLE IF NOT EXISTS quiz_bot_provider_usage (
+    day DATE NOT NULL,
+    lane VARCHAR(120) NOT NULL,
+    requests INTEGER NOT NULL DEFAULT 0,
+    ok INTEGER NOT NULL DEFAULT 0,
+    failed INTEGER NOT NULL DEFAULT 0,
+    rate_limited INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (day, lane)
+  )`,
+
+  // Background jobs that only one server should run at a time.
+  `CREATE TABLE IF NOT EXISTS quiz_bot_leases (
+    name VARCHAR(40) PRIMARY KEY,
+    runner_id VARCHAR(80) NOT NULL,
+    lease_until TIMESTAMPTZ NOT NULL
+  )`,
 ];
 
 let ready = false;

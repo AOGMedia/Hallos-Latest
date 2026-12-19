@@ -47,6 +47,15 @@ function start() {
   } catch (error) {
     console.error('⚠️ AI player runtime could not start:', error.message);
   }
+  try {
+    // Prepares answers in the background; does nothing until "Use real AI to answer" is on.
+    require('./knowledge/warmer').start();
+    const lanes = require('./knowledge/lanes').allLanes();
+    const providers = [...new Set(lanes.filter((l) => l.configured).map((l) => l.label))];
+    console.log(`✅ AI players: AI services with keys: ${providers.length ? providers.join(', ') : 'none (built-in brain only)'}`);
+  } catch (error) {
+    console.error('⚠️ AI player background preparation could not start:', error.message);
+  }
 }
 
 module.exports = { router, ensure, start };
