@@ -174,10 +174,36 @@ async function prizesFor(row, userId) {
 }
 
 /** Results once the quiz has ended: the podium, everyone's standing and the teams. */
+/**
+ * The gifts the host sent this person, in points: what was sent and what they
+ * received (their share). Null when there are none, or if it can't be read
+ * (results never fail over it).
+ */
+async function giftsFromHost(episodeId, userId) {
+  try {
+    const [r] = await require('../services/store').select(
+      `SELECT COUNT(*)::int AS count, COALESCE(SUM(points), 0) AS points,
+              COALESCE(SUM(host_share_minor::numeric / NULLIF(minor_per_point, 0)), 0) AS received
+         FROM live_quiz_gifts WHERE episode_id = :episodeId AND recipient_id = :userId`,
+      { episodeId, userId }
+    );
+    if (!r || !r.count) return null;
+    return { count: r.count, points: Number(r.points), received: Math.floor(Number(r.received) * 100) / 100 };
+  } catch {
+    return null;
+  }
+}
+
 async function results(row, userId) {
-  const [board, progress, prizes] = await Promise.all([leaderboard(row, userId), data.progress(row.id), prizesFor(row, userId)]);
+  const [board, progress, prizes, fromHost] = await Promise.all([
+    leaderboard(row, userId),
+    data.progress(row.id),
+    prizesFor(row, userId),
+    giftsFromHost(row.id, userId),
+  ]);
   return {
     prizes,
+    giftsFromHost: fromHost,
     id: row.id,
     title: row.title,
     status: row.status,

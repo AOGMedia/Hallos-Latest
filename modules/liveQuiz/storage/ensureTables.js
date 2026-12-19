@@ -418,6 +418,12 @@ const STATEMENTS = [
     UNIQUE (episode_id, filename)
   )`,
   "CREATE INDEX IF NOT EXISTS live_quiz_recordings_saving ON live_quiz_recordings (created_at) WHERE status = 'saving'",
+
+  // ---- The host's gifts to players ----
+  // Who a gift went to: null is the host (every gift before this), otherwise the player the host gifted.
+  // host_share_minor then holds what that player received.
+  'ALTER TABLE live_quiz_gifts ADD COLUMN IF NOT EXISTS recipient_id INTEGER',
+  'CREATE INDEX IF NOT EXISTS live_quiz_gifts_recipient ON live_quiz_gifts (episode_id, recipient_id) WHERE recipient_id IS NOT NULL',
 ];
 
 let ready = false;

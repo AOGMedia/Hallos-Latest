@@ -66,3 +66,40 @@ describe('the time the AI reports', () => {
     expect(reportedSeconds(T0, null)).toBe(0);
   });
 });
+
+describe('when the player has finished first', () => {
+  const { catchUpAnswer, CATCH_UP_GAP_MS } = require('../../modules/quizBots/brain/pacing');
+  // The server scores (clientTimestamp - the AI's previous answer); this is what the AI would send at its own pace.
+  const naturalScoreGap = (last, thinkMs) => {
+    const view = last + REVEAL_MS;
+    const at = Math.min(view + Math.max(thinkMs, MIN_REACTION_MS), last + CLOCK_CAP_MS);
+    return at - reportedSeconds(at, view) * 1000 - last;
+  };
+
+  test('the AI answers quickly instead of making the player wait', () => {
+    const due = catchUpAnswer({ index: 4, startedAt: T0, lastBotAnswerAt: T0 + 40000, step: step(7300) });
+    expect(due.dueAt).toBe(T0 + 40000 + CATCH_UP_GAP_MS);
+    expect(due.catchingUp).toBe(true);
+  });
+
+  test.each([900, 2500, 7300, 9999, 15000])('the score is the same as at its own pace (thinks %i ms)', (thinkMs) => {
+    const last = T0 + 40000;
+    const due = catchUpAnswer({ index: 4, startedAt: T0, lastBotAnswerAt: last, step: step(thinkMs) });
+    expect(due.clientTimestamp - last).toBe(naturalScoreGap(last, thinkMs));
+    // Same rule as the natural path: the scored gap stays inside the question window.
+    expect(due.clientTimestamp - last).toBeGreaterThanOrEqual(0);
+    expect(due.clientTimestamp - last).toBeLessThanOrEqual(CLOCK_CAP_MS);
+  });
+
+  test('question 1 counts from the match start, after the intro', () => {
+    const due = catchUpAnswer({ index: 0, startedAt: T0, lastBotAnswerAt: null, step: step(3400) });
+    expect(due.dueAt).toBe(T0 + CATCH_UP_GAP_MS);
+    expect(due.clientTimestamp).toBe(T0 + INTRO_MS + 3400 - 3000);
+  });
+
+  test('a planned timeout stays a timeout', () => {
+    const due = catchUpAnswer({ index: 2, startedAt: T0, lastBotAnswerAt: T0 + 20000, step: step(0, 'timeout') });
+    expect(due.catchingUp).toBe(true);
+    expect(due.clientTimestamp).toBeGreaterThan(T0 + 20000);
+  });
+});

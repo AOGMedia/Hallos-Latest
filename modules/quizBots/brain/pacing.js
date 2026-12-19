@@ -59,4 +59,27 @@ function reportedSeconds(answeredAt, viewAt) {
   return Math.min(10, Math.max(0, Math.floor((answeredAt - viewAt) / 1000)));
 }
 
-module.exports = { answerDueAt, reportedSeconds, INTRO_MS, REVEAL_MS, QUESTION_MS, CLOCK_CAP_MS, MIN_REACTION_MS };
+/**
+ * The player has answered every question and is looking at the results: the
+ * AI sends its remaining answers quickly instead of making them wait a minute.
+ *
+ * Nothing about the outcome changes. The answers are the planned ones, and
+ * each is sent with the clientTimestamp it would have carried at the AI's own
+ * pace (the server scores the gap between that and the previous answer), so
+ * the points come out exactly as if the AI had taken its time.
+ */
+const CATCH_UP_GAP_MS = 400;
+
+function catchUpAnswer({ index, startedAt, lastBotAnswerAt, step }) {
+  const clockStart = index === 0 ? startedAt : lastBotAnswerAt;
+  const ownView = index === 0 ? startedAt + INTRO_MS : lastBotAnswerAt + REVEAL_MS;
+  const think = step.option === 'timeout' ? QUESTION_MS : Math.max(step.thinkMs || 0, MIN_REACTION_MS);
+  const naturalAt = Math.min(ownView + think, clockStart + CLOCK_CAP_MS);
+  const clientTimestamp = naturalAt - reportedSeconds(naturalAt, ownView) * 1000;
+  return { dueAt: (index === 0 ? startedAt : lastBotAnswerAt) + CATCH_UP_GAP_MS, clientTimestamp, catchingUp: true };
+}
+
+module.exports = {
+  answerDueAt, catchUpAnswer, reportedSeconds,
+  INTRO_MS, REVEAL_MS, QUESTION_MS, CLOCK_CAP_MS, MIN_REACTION_MS, CATCH_UP_GAP_MS,
+};
