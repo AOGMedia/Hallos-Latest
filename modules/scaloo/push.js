@@ -23,12 +23,18 @@ const UNSENT = `
 const mark = (column, ids) =>
   sequelize.query(`UPDATE scaloo_leads_milestones SET ${column} = NOW() WHERE id IN (:ids)`, { replacements: { ids } });
 
+/** Their endpoint wants to know which site is calling, in the clear beside the sealed message. */
+const seal = (cipher, message) => {
+  const site = String(process.env.SCALOO_SITE || '').trim();
+  return { ...(site ? { site } : {}), ...cipher.encrypt(message) };
+};
+
 async function deliver(cipher, message) {
   try {
     const response = await fetch(process.env.SCALOO_EVENTS_URL || DEFAULT_URL, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(cipher.encrypt(message)),
+      body: JSON.stringify(seal(cipher, message)),
       redirect: 'error',
       signal: AbortSignal.timeout(TIMEOUT_MS)
     });
