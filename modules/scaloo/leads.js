@@ -22,6 +22,15 @@ async function saveLead(input) {
 }
 
 /** Milestones for up to 500 leads. An unknown id is `found: false`; it never fails the batch. */
+/** A milestone row as Scaloo reads it, both in a status reply and when we send it to them. */
+const toEvent = (row) => ({
+  event_id: String(row.id),
+  type: row.event_name,
+  occurred_at: new Date(row.happened_at).toISOString(),
+  proof_ref: row.proof_ref,
+  ...(row.event_name === 'payment_collected' ? { value: Number(row.amount), currency: row.currency } : {})
+});
+
 async function leadStatus({ lead_ids: ids } = {}) {
   if (!Array.isArray(ids) || ids.length < 1 || ids.length > MAX_BATCH || ids.some((id) => typeof id !== 'string' || !id)) {
     throw bad(`lead_ids must contain 1 to ${MAX_BATCH} ids`);
@@ -39,13 +48,7 @@ async function leadStatus({ lead_ids: ids } = {}) {
 
   const eventsByLead = {};
   for (const row of rows) {
-    (eventsByLead[row.lead_id] = eventsByLead[row.lead_id] || []).push({
-      event_id: String(row.id),
-      type: row.event_name,
-      occurred_at: new Date(row.happened_at).toISOString(),
-      proof_ref: row.proof_ref,
-      ...(row.event_name === 'payment_collected' ? { value: Number(row.amount), currency: row.currency } : {})
-    });
+    (eventsByLead[row.lead_id] = eventsByLead[row.lead_id] || []).push(toEvent(row));
   }
 
   const known = new Map(leads.map((lead) => [lead.lead_id, lead.sl_cid]));
@@ -58,4 +61,4 @@ async function leadStatus({ lead_ids: ids } = {}) {
   };
 }
 
-module.exports = { saveLead, leadStatus, MAX_BATCH, MILESTONES };
+module.exports = { saveLead, leadStatus, toEvent, MAX_BATCH, MILESTONES };

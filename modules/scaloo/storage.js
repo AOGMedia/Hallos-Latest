@@ -37,7 +37,10 @@ const STATEMENTS = [
      currency CHAR(3),
      CONSTRAINT uq_scaloo_lead_event UNIQUE (lead_id, event_name)
    )`,
-  'CREATE INDEX IF NOT EXISTS ix_scaloo_ms_lead ON scaloo_leads_milestones (lead_id)'
+  'CREATE INDEX IF NOT EXISTS ix_scaloo_ms_lead ON scaloo_leads_milestones (lead_id)',
+  // When Scaloo accepted the milestone, and when we last tried to send it.
+  'ALTER TABLE scaloo_leads_milestones ADD COLUMN IF NOT EXISTS sent_at TIMESTAMPTZ(3)',
+  'ALTER TABLE scaloo_leads_milestones ADD COLUMN IF NOT EXISTS send_attempted_at TIMESTAMPTZ(3)'
 ];
 
 /** Creates the tables at boot (Render never runs migrations). Never throws. */
