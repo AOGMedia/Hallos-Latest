@@ -1,0 +1,23 @@
+const express = require('express');
+const authMiddleware = require('../../../middleware/authMiddleware');
+const controller = require('../controllers/controller');
+
+/**
+ * Mounted at /api/quiz/ai. Everything needs a signed-in player.
+ *
+ *   GET  /opponents              the AI players, whether they're on, and this player's hourly limit
+ *   POST /matches                { opponent, categoryId } → starts a free game (same shape as a challenge accept)
+ *   GET  /matches/:id/summary    both players' answers side by side, once the game is over
+ */
+const router = express.Router();
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+router.use(authMiddleware);
+router.get('/opponents', controller.opponents);
+router.post('/matches', controller.start);
+router.get('/matches/:id/summary', (req, res, next) => {
+  if (!UUID.test(req.params.id)) return res.status(404).json({ success: false, code: 'MATCH_NOT_FOUND', message: 'We couldn’t find that game.' });
+  return next();
+}, controller.summary);
+
+module.exports = router;

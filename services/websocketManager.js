@@ -56,6 +56,18 @@ class WebSocketManager {
     this.recentResults = [];
     this.RECENT_RESULTS_MAX = 20;
     this.RECENT_RESULTS_MAX_AGE_MS = 60 * 60 * 1000; // an hour old stops being "recent"
+
+    // Players that live on the server (AI players, modules/quizBots): userId ->
+    // handler(event, payload). They never hold a socket, so sendOrQueue hands
+    // them the event directly instead of queueing it for a reconnect that will
+    // never come. Empty unless that module registers someone.
+    this.serverPlayers = new Map();
+  }
+
+  /** Delivers this user's events to `handler(event, payload)` instead of a socket. */
+  registerServerPlayer(userId, handler) {
+    if (typeof handler !== 'function') return;
+    this.serverPlayers.set(Number(userId), handler);
   }
 
   /**
@@ -1150,6 +1162,15 @@ class WebSocketManager {
    */
   sendOrQueue(userId, event, payload) {
     const normalizedId = Number(userId);
+    const serverPlayer = this.serverPlayers.get(normalizedId);
+    if (serverPlayer) {
+      try {
+        serverPlayer(event, payload);
+      } catch (error) {
+        console.error(`[WebSocket] Server-side player ${normalizedId} failed on '${event}':`, error.message);
+      }
+      return;
+    }
     const socket = this.getUserSocket(normalizedId);
     if (socket) {
       socket.emit(event, payload);

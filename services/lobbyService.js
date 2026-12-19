@@ -26,6 +26,18 @@ const activeUserTracker = require('./activeUserTracker');
 
 class LobbyService {
   /**
+   * True for a free practice game against an AI player (modules/quizBots): one
+   * of its participants carries isBot. Such a game stakes nothing and never
+   * counts toward anyone's record, so endMatch, forfeitMatch and
+   * updateUserStats leave money and stats alone for it. Games between people
+   * never have this flag, so they behave exactly as before.
+   */
+  isAiMatch(match) {
+    const participants = Array.isArray(match?.participants) ? match.participants : [];
+    return participants.some(p => p && p.isBot === true);
+  }
+
+  /**
    * Calculate points for a correct answer based on difficulty and response time
    * @param {string} difficulty - 'easy' | 'medium' | 'hard'
    * @param {number} responseTime - time in seconds
@@ -792,8 +804,8 @@ class LobbyService {
 
       // Tournament matches don't wager per-match (entry fee was collected at
       // registration; prizes are paid out once at tournament completion), so
-      // there's no escrow to release here.
-      if (match.matchType !== 'tournament') {
+      // there's no escrow to release here. AI games stake nothing either.
+      if (match.matchType !== 'tournament' && !this.isAiMatch(match)) {
         try {
           await quizWalletService.releaseEscrow(matchId, winnerId, match.escrowAmount);
         } catch (escrowError) {
@@ -919,8 +931,8 @@ class LobbyService {
     // Determine winner (the other participant)
     const winnerId = match.participants.find(p => p.userId !== userId).userId;
 
-    // Tournament matches don't wager per-match — nothing to release.
-    if (match.matchType !== 'tournament') {
+    // Tournament matches don't wager per-match — nothing to release. AI games stake nothing either.
+    if (match.matchType !== 'tournament' && !this.isAiMatch(match)) {
       await quizWalletService.releaseEscrow(matchId, winnerId, match.escrowAmount);
     }
 
@@ -1187,6 +1199,8 @@ class LobbyService {
       where: { userId: opponentId },
       attributes: ['userId', 'nickname', 'avatarUrl']
     });
+    // AI players have no quiz profile; their name and picture travel with the match.
+    const opponentEntry = match.participants.find(p => p.userId === opponentId) || {};
 
     return {
       matchId: match.id,
@@ -1198,8 +1212,9 @@ class LobbyService {
       // opponent — fall back on their display name only, never their identity.
       opponent: {
         userId: opponentId,
-        nickname: opponentStats?.nickname || `Player_${opponentId}`,
-        avatarUrl: opponentStats?.avatarUrl || null
+        nickname: opponentStats?.nickname || opponentEntry.nickname || `Player_${opponentId}`,
+        avatarUrl: opponentStats?.avatarUrl || opponentEntry.avatarUrl || null,
+        ...(opponentEntry.isBot === true ? { isBot: true } : {})
       }
     };
   }
@@ -1211,6 +1226,10 @@ class LobbyService {
    * @returns {Promise<void>}
    */
   async updateUserStats(match) {
+    // AI games are free practice: they never count toward anyone's record or
+    // the leaderboards, and AI players never get a quiz profile.
+    if (this.isAiMatch(match)) return;
+
     // Get actual answer counts from DB for accuracy
     const totalQuestionsInMatch = Array.isArray(match.questions) ? match.questions.length : 10;
 
