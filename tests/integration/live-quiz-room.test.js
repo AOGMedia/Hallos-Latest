@@ -448,6 +448,75 @@ describe('gifts', () => {
     expect((await as(host).post(`/room/${q.id}/gifts`, { code: 'spark', idempotencyKey: `g-${RUN}-self` })).status).toBe(409);
     expect((await as(poor).post(`/room/${q.id}/gifts`, { code: 'nope', idempotencyKey: `g-${RUN}-bad` })).status).toBe(400);
   });
+
+  test('the host gifts a player: paid by the host, the player gets their share, a retry charges nothing', async () => {
+    const q = await liveQuiz();
+    await setBalance(host, 100, 'USD');
+    const playerBefore = await balance(q.a.id, 'USD');
+
+    const catalogue = (await as(host).get(`/room/${q.id}/gifts`)).body.data;
+    expect(catalogue).toMatchObject({ canGift: false, canGiftPlayers: true, playerSharePercent: 80, customMinPoints: 1, given: [] });
+    const rocket = catalogue.gifts.find((g) => g.code === 'rocket');
+
+    const key = `hostgift-${RUN}-1`;
+    const sent = await as(host).post(`/room/${q.id}/gifts`, { code: 'rocket', to: q.a.id, idempotencyKey: key });
+    expect(sent.status).toBe(200);
+    expect(sent.body.data).toMatchObject({ replay: false, gift: { code: 'rocket', currency: 'USD', amount: rocket.prices.USD, to: q.a.id } });
+    expect((await as(host).post(`/room/${q.id}/gifts`, { code: 'rocket', to: q.a.id, idempotencyKey: key })).body.data.replay).toBe(true);
+
+    const share = Math.floor(rocket.prices.USD * 100 * 0.8) / 100;
+    expect(await balance(host.id, 'USD')).toBeCloseTo(100 - rocket.prices.USD, 2);
+    expect(await balance(q.a.id, 'USD')).toBeCloseTo(playerBefore + share, 2);
+    const giftId = sent.body.data.gift.id;
+    expect((await ledger(host.id, 'USD')).some((l) => l.reference === `LQGIFT-${giftId}`)).toBe(true);
+    expect((await ledger(q.a.id, 'USD')).some((l) => l.reference === `LQGIFTP-${giftId}`)).toBe(true);
+    await eventually(() => eventsOf(q.id).some((e) => e.type === 'gift'), 5000);
+    expect(eventsOf(q.id).find((e) => e.type === 'gift')).toMatchObject({ code: 'rocket', from: { id: host.id }, to: { id: q.a.id } });
+
+    const after = (await as(host).get(`/room/${q.id}/gifts`)).body.data;
+    expect(after.given).toEqual([{ userId: q.a.id, count: 1, points: 1 }]);
+    // Gifts the host sends never count as gifts the host received.
+    expect(after.received).toEqual([]);
+  });
+
+  test('the host gifts their own amount, also after the end; only real players, only the host', async () => {
+    const q = await liveQuiz();
+    await setBalance(host, 500, 'USD');
+    const viewer = await player('Watcher');
+    await room(viewer, q.id).join();
+    const gift = (body, who = host) => as(who).post(`/room/${q.id}/gifts`, { idempotencyKey: `hg-${RUN}-${Math.random().toString(36).slice(2, 10)}`, ...body });
+
+    const own = await gift({ code: 'custom', points: 25, to: q.b.id });
+    expect(own.status).toBe(200);
+    expect(own.body.data.gift).toMatchObject({ code: 'custom', points: 25, amount: 25 * config.pointValue.USD, to: q.b.id, received: 20 });
+    await eventually(() => eventsOf(q.id).some((e) => e.type === 'gift' && e.code === 'custom'), 5000);
+    expect(eventsOf(q.id).find((e) => e.type === 'gift' && e.code === 'custom')).toMatchObject({ points: 25, to: { id: q.b.id } });
+
+    for (const points of [0.5, 1.234, 'lots', 1001]) expect((await gift({ code: 'custom', points, to: q.b.id })).status).toBe(400);
+    expect((await gift({ code: 'nope', to: q.b.id })).status).toBe(400);
+    expect((await gift({ code: 'spark', to: viewer.id })).status).toBe(404); // watching, not playing
+    expect((await gift({ code: 'spark', to: host.id })).status).toBe(409);
+    expect((await gift({ code: 'spark', to: q.b.id }, q.a)).status).toBe(403); // players can't gift each other
+    expect((await gift({ code: 'spark', to: 'x' })).status).toBe(400);
+
+    expect((await room(host, q.id).act('end')).status).toBe(200);
+    expect((await gift({ code: 'crown', to: q.a.id })).status).toBe(200);
+    // Players see what the host gave them on their results.
+    expect((await as(q.a).get(`/room/${q.id}/results`)).body.data.giftsFromHost).toEqual({ count: 1, points: 5, received: 4 });
+    expect((await as(q.b).get(`/room/${q.id}/results`)).body.data.giftsFromHost).toEqual({ count: 1, points: 25, received: 20 });
+    expect((await as(host).get(`/room/${q.id}/results`)).body.data.giftsFromHost).toBeNull();
+
+    await setBalance(host, 0, 'USD');
+    await setBalance(host, 0, 'NGN');
+    expect((await gift({ code: 'crown', to: q.a.id })).status).toBe(402);
+  });
+
+  test('the host can’t gift players before the quiz is live', async () => {
+    const q = await openQuiz();
+    const early = await registered(q.id, 'Early');
+    await setBalance(host, 10, 'USD');
+    expect((await as(host).post(`/room/${q.id}/gifts`, { code: 'spark', to: early.id, idempotencyKey: `hg-${RUN}-early` })).status).toBe(409);
+  });
 });
 
 describe('the room sweep', () => {

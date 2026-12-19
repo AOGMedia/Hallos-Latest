@@ -31,4 +31,17 @@ const payOrder = (quizCurrency) => (quizCurrency === 'USD' ? ['USD', 'NGN'] : ['
 /** A clean idempotency key (the browser makes one per tap), or null. */
 const cleanKey = (key) => (typeof key === 'string' && /^[A-Za-z0-9_-]{8,64}$/.test(key) ? key : null);
 
-module.exports = { QUIZ_GIFTS, giftByCode, priceMinor, hostShareMinor, payOrder, cleanKey };
+/** The host's "your own amount" gift to a player. */
+const CUSTOM_CODE = 'custom';
+const CUSTOM_MIN_POINTS = 1;
+
+/** A typed amount of points: a number from 1 up to `max`, at most 2 decimals; otherwise null. */
+function cleanPoints(value, max) {
+  const n = typeof value === 'string' ? Number(value.trim()) : value;
+  if (typeof n !== 'number' || !Number.isFinite(n)) return null;
+  const rounded = Math.round(n * 100) / 100;
+  if (rounded !== n || rounded < CUSTOM_MIN_POINTS || rounded > max) return null;
+  return rounded;
+}
+
+module.exports = { QUIZ_GIFTS, giftByCode, priceMinor, hostShareMinor, payOrder, cleanKey, CUSTOM_CODE, CUSTOM_MIN_POINTS, cleanPoints };

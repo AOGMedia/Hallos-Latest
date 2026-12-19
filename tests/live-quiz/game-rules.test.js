@@ -247,4 +247,13 @@ describe('gifts', () => {
     expect(gifts.cleanKey('bad key with spaces')).toBeNull();
     expect(gifts.cleanKey(12345678)).toBeNull();
   });
+
+  test('a host’s own amount: 1 point up to the limit, two decimals at most', () => {
+    expect(gifts.cleanPoints(25, 1000)).toBe(25);
+    expect(gifts.cleanPoints('12.5', 1000)).toBe(12.5);
+    expect(gifts.cleanPoints(1000, 1000)).toBe(1000);
+    for (const bad of [0, 0.5, -3, 1.234, 1001, 'lots', '', null, undefined, NaN, Infinity]) expect(gifts.cleanPoints(bad, 1000)).toBeNull();
+    // Priced like any gift: points at the point value.
+    expect(gifts.priceMinor({ points: 25 }, 100)).toBe(2500);
+  });
 });

@@ -65,7 +65,7 @@ describe('knowing an answer', () => {
     for (const difficulty of ['easy', 'medium', 'hard']) {
       const rookie = knowChance({ persona: byKey('kemi'), difficulty, affinity: null });
       const proChance = knowChance({ persona: pro, difficulty, affinity: null });
-      const genius = knowChance({ persona: byKey('amara'), difficulty, affinity: null });
+      const genius = knowChance({ persona: byKey('chidi'), difficulty, affinity: null });
       expect(rookie).toBeLessThan(proChance);
       expect(proChance).toBeLessThan(genius);
     }
@@ -128,7 +128,7 @@ describe('a game plan', () => {
 
   test('when an AI provider answered, a player who "knows" uses that answer, even if it is wrong', () => {
     const wrongAi = new Map(qs.map((q) => [q.id, { answer: q.correctAnswer === 'a' ? 'b' : 'a', confidence: 1 }]));
-    const plan = buildPlan({ persona: byKey('amara'), categoryName: 'History', questions: qs, knowledge: wrongAi, seed: 'm-2' });
+    const plan = buildPlan({ persona: byKey('chidi'), categoryName: 'History', questions: qs, knowledge: wrongAi, seed: 'm-2' });
     const knewSteps = plan.steps.filter((s) => s.knew);
     expect(knewSteps.length).toBeGreaterThan(0);
     knewSteps.forEach((s) => {
@@ -139,7 +139,7 @@ describe('a game plan', () => {
 
   test('an AI answer that is not one of the options is ignored', () => {
     const junk = new Map(qs.map((q) => [q.id, { answer: 'z', confidence: 1 }]));
-    const plan = buildPlan({ persona: byKey('amara'), categoryName: 'History', questions: qs, knowledge: junk, seed: 'm-3' });
+    const plan = buildPlan({ persona: byKey('chidi'), categoryName: 'History', questions: qs, knowledge: junk, seed: 'm-3' });
     plan.steps.forEach((s) => expect(s.source).toBe('builtin'));
   });
 });
@@ -217,7 +217,7 @@ describe('plays like a person (10,000 games per level)', () => {
     const goodPlayer = { easy: 0.9, medium: 0.75, hard: 0.55 };
     const casualPlayer = { easy: 0.5, medium: 0.3, hard: 0.15 };
 
-    const goodVsGenius = winRate(byKey('amara'), goodPlayer);
+    const goodVsGenius = winRate(byKey('chidi'), goodPlayer);
     const casualVsRookie = winRate(byKey('kemi'), casualPlayer);
     expect(goodVsGenius).toBeGreaterThan(0.2); // beatable
     expect(goodVsGenius).toBeLessThan(0.8); // but a real challenge

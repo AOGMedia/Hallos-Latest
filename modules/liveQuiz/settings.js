@@ -30,7 +30,8 @@ const DEFINITIONS = [
     key: 'live_quiz_registration_fee_percent', label: 'Hallos share of paid registrations', type: 'percent', min: 0, max: 50, default: () => 20,
     help: 'The host gets the rest when the quiz ends.',
   },
-  { key: 'live_quiz_gift_host_share_percent', label: 'Host’s share of gifts', type: 'percent', min: 0, max: 100, default: () => 80, help: 'The rest is Hallos’s fee.' },
+  { key: 'live_quiz_gift_host_share_percent', label: 'Host’s share of gifts', type: 'percent', min: 0, max: 100, default: () => 80, help: 'The rest is Hallos’s fee. Players get the same share of the gifts a host sends them.' },
+  n('live_quiz_host_gift_max_points', 'Most a host can gift a player at once', 'points', 1000, 1, 100000),
   { key: 'live_quiz_reward_fee_percent', label: 'Hallos fee on rewards', type: 'percent', min: 0, max: 50, default: () => 0, help: 'Taken from rewards before winners are paid.' },
   {
     key: 'live_quiz_entry_price_min', label: 'Lowest entry price', type: 'number', unit: 'points', min: 0.01, max: 1000, default: () => 0.1,

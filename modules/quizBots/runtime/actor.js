@@ -6,7 +6,7 @@ const QuizMatchAnswer = require('../../../models/QuizMatchAnswer');
 const lobbyService = require('../../../services/lobbyService');
 const roster = require('../personas/roster');
 const { buildPlan } = require('../brain/plan');
-const { answerDueAt, reportedSeconds, INTRO_MS } = require('../brain/pacing');
+const { answerDueAt, catchUpAnswer, reportedSeconds, INTRO_MS } = require('../brain/pacing');
 const knowledge = require('../knowledge');
 
 /**
@@ -130,13 +130,16 @@ class MatchActor {
     if (this.done) return; // all answered: the game ends when the player finishes (or leaves)
 
     const step = this.plan.steps[this.botAnswered];
-    const due = answerDueAt({
+    const timing = {
       index: this.botAnswered,
       startedAt: this.startedAt,
       lastBotAnswerAt: this.lastBotAnswerAt,
       humanAnsweredAt: this.humanAnsweredAt,
       step,
-    });
+    };
+    // The player has finished and is waiting on the results: catch up, same score.
+    const playerDone = this.humanAnsweredAt.length >= this.plan.steps.length;
+    const due = playerDone ? catchUpAnswer(timing) : answerDueAt(timing);
     this.due = due;
     this.timer = setTimeout(() => this.fire(), Math.max(0, due.dueAt - Date.now()));
   }
@@ -148,8 +151,10 @@ class MatchActor {
     const step = this.plan.steps[this.botAnswered];
     try {
       const now = Date.now();
-      const seconds = reportedSeconds(now, this.due?.viewAt);
-      await lobbyService.submitAnswer(this.matchId, this.botUserId, step.questionId, step.option, now - seconds * 1000);
+      const clientTimestamp = this.due?.catchingUp
+        ? this.due.clientTimestamp
+        : now - reportedSeconds(now, this.due?.viewAt) * 1000;
+      await lobbyService.submitAnswer(this.matchId, this.botUserId, step.questionId, step.option, clientTimestamp);
       this.botAnswered += 1;
       this.lastBotAnswerAt = Date.now();
       this.retries = 0;

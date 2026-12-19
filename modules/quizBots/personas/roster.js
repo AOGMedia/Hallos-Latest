@@ -38,8 +38,10 @@ const PERSONAS = [
     speed: 1.0, impulsive: 0.15,
   },
   {
-    key: 'amara', name: 'Amara', level: 'genius',
-    tagline: 'Calm and sure of herself. Knows her history.',
+    // Was 'amara' until 2026-12: renamed so every name matches its avatar. Old
+    // 'amara' games still show (summary falls back to the saved nickname).
+    key: 'chidi', name: 'Chidi', level: 'genius',
+    tagline: 'Calm and sure of himself. Knows his history.',
     strong: ['History', 'Politics', 'Economics'], weak: ['Programming'],
     speed: 1.05, impulsive: 0.1,
   },
