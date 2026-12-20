@@ -354,7 +354,8 @@ class WebSocketManager {
           userId,
           questionId,
           answerId,
-          clientTimestamp
+          clientTimestamp,
+          { answerSeconds: data.answerSeconds }
         );
 
         // Confirm to sender with full result
@@ -365,7 +366,8 @@ class WebSocketManager {
           correctAnswer: result.correctAnswer,
           pointsEarned: result.pointsEarned,
           responseTime: result.responseTime,
-          // AI games played in turns only: what the AI picked.
+          answerSeconds: result.answerSeconds,
+          // What the other player picked, when they answered first.
           ...(result.opponentAnswer ? { opponentAnswer: result.opponentAnswer } : {})
         });
 

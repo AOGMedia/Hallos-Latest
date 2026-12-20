@@ -76,32 +76,34 @@ function catchUpAnswer({ index, startedAt, lastBotAnswerAt, step }) {
   const think = step.option === 'timeout' ? QUESTION_MS : Math.max(step.thinkMs || 0, MIN_REACTION_MS);
   const naturalAt = Math.min(ownView + think, clockStart + CLOCK_CAP_MS);
   const clientTimestamp = naturalAt - reportedSeconds(naturalAt, ownView) * 1000;
-  return { dueAt: (index === 0 ? startedAt : lastBotAnswerAt) + CATCH_UP_GAP_MS, clientTimestamp, catchingUp: true };
+  return { dueAt: (index === 0 ? startedAt : lastBotAnswerAt) + CATCH_UP_GAP_MS, clientTimestamp, seconds: think / 1000, catchingUp: true };
 }
 
 /**
- * Turn games: the AI answers first, then the player, one question at a time.
+ * Turn games: the player answers first, then the AI, one question at a time,
+ * then both picks are shown together.
  *
- *   - the AI's turn starts once the player has seen the last question's answer
- *     (TURN_REVEAL_MS) and lasts a few seconds, so nobody waits long
- *   - the player's turn starts when the AI has answered, with a full clock
+ *   - the AI's turn starts the moment the player has answered, and lasts a few
+ *     seconds while the player watches it choose
+ *   - the next question shows TURN_REVEAL_MS after the AI's answer
  *
  * The AI waits for the player as long as it takes; the runtime ends the game
  * if they have really left.
  */
-const TURN_INTRO_MS = 6500; // the challenge intro, with the app's hand-over into the game screen
-const TURN_REVEAL_MS = 3500; // long enough to read the right answer and what the AI picked
+const TURN_INTRO_MS = 5000; // the challenge intro, with the app's hand-over into the game screen
+const TURN_REVEAL_MS = 3500; // long enough to read the right answer and what each side picked
 const TURN_THINK_MIN_MS = 1500;
-const TURN_THINK_MAX_MS = 5000;
+const TURN_THINK_MAX_MS = 6500;
 
+// Running out of time takes the full clock, like a person's: the time shown is the time it took.
 const turnThinkMs = (step) => (step.option === 'timeout'
-  ? TURN_THINK_MAX_MS
-  : Math.min(TURN_THINK_MAX_MS, Math.max(TURN_THINK_MIN_MS, 800 + (step.thinkMs || 0) * 0.45)));
+  ? QUESTION_MS
+  : Math.min(TURN_THINK_MAX_MS, Math.max(TURN_THINK_MIN_MS, 600 + (step.thinkMs || 0) * 0.7)));
 
-function turnAnswer({ index, startedAt, lastBotAnswerAt, humanAnsweredAt = [], step }) {
-  const humanPrevious = index === 0 ? null : humanAnsweredAt[index - 1];
-  if (index > 0 && !Number.isFinite(humanPrevious)) return { waitingForPlayer: true };
-  const viewAt = Math.max(index === 0 ? startedAt + TURN_INTRO_MS : humanPrevious + TURN_REVEAL_MS, lastBotAnswerAt || 0);
+function turnAnswer({ index, lastBotAnswerAt, humanAnsweredAt = [], step }) {
+  const answeredAt = humanAnsweredAt[index];
+  if (!Number.isFinite(answeredAt)) return { waitingForPlayer: true };
+  const viewAt = Math.max(answeredAt, lastBotAnswerAt || 0);
   return { dueAt: viewAt + turnThinkMs(step), viewAt, waitingForPlayer: false };
 }
 

@@ -155,34 +155,84 @@ describe('AI players', () => {
 });
 
 describe('a game played in turns', () => {
-  test('the AI goes first, its pick arrives with the player\'s own result, and waiting costs no points', async () => {
+  test('the player goes first, the AI answers each question after them, and both real times are kept', async () => {
     const start = await api('POST', '/api/quiz/ai/matches', { token: player.token, body: { opponent: 'leo', categoryId: category.id, turns: true } });
     expect(start.status).toBe(201);
     const game = start.body.data;
     expect(game.turns.revealMs).toBeGreaterThan(0);
-
     const botId = game.opponent.userId;
-    const aiAnswer = async (questionId) => (await query(
-      'SELECT selected_answer, is_correct FROM quiz_match_answers WHERE match_id = $1 AND user_id = $2 AND question_id = $3',
-      [game.matchId, botId, questionId])).rows[0];
+    const aiAnswers = async () => (await query(
+      'SELECT question_id, server_timestamp FROM quiz_match_answers WHERE match_id = $1 AND user_id = $2 ORDER BY server_timestamp', [game.matchId, botId])).rows;
+    const sides = async () => (await query('SELECT participants FROM quiz_matches WHERE id = $1', [game.matchId])).rows[0].participants;
 
-    for (const q of game.questions.slice(0, 3)) {
-      let pick;
-      for (let i = 0; i < 80 && !pick; i++) {
-        pick = await aiAnswer(q.id);
-        if (!pick) await sleep(250);
-      }
-      expect(pick).toBeTruthy(); // the AI played first
+    await sleep(5000); // the intro
+    for (const [i, q] of game.questions.slice(0, 3).entries()) {
+      await sleep(1200);
+      expect(await aiAnswers()).toHaveLength(i); // it waits for the player
       const res = await api('POST', `/api/quiz/lobby/match/${game.matchId}/answer`, {
-        token: player.token, body: { questionId: q.id, answerId: 'a', clientTimestamp: Date.now() },
+        token: player.token, body: { questionId: q.id, answerId: 'a', clientTimestamp: Date.now(), answerSeconds: 0 },
       });
+      const answeredAt = Date.now();
       expect(res.status).toBe(200);
-      expect(res.body.opponentAnswer).toEqual({ answer: pick.selected_answer, correct: pick.is_correct });
       expect(res.body.correct).toBe(true);
-      expect(res.body.responseTime).toBeLessThan(2); // from the start of their turn, not the AI's
+      expect(res.body.opponentAnswer).toBeUndefined(); // the AI hasn't played yet
+      if (i > 0) expect(res.body.answerSeconds).toBeGreaterThan(1); // claiming 0 doesn't work
+      let mine;
+      for (let n = 0; n < 60; n++) {
+        mine = await aiAnswers();
+        if (mine.length > i) break;
+        await sleep(250);
+      }
+      expect(mine[i].question_id).toBe(q.id);
+      const ai = (await sides()).find((p) => p.userId === botId);
+      expect(Math.abs(ai.answerTimes[i] - (Number(mine[i].server_timestamp) - answeredAt) / 1000)).toBeLessThan(1);
+      await sleep(Math.max(0, Number(mine[i].server_timestamp) + game.turns.revealMs - Date.now()));
     }
     const left = await api('POST', `/api/quiz/lobby/match/${game.matchId}/forfeit`, { token: player.token });
     expect(left.status).toBe(200);
+  });
+});
+
+describe('a person-vs-person game', () => {
+  // Both get everything right and both are paid the speed bonus, so the score is level.
+  const play = async (fast, slow, matchType = 'lobby') => {
+    const ids = questionIds.slice(0, 2);
+    const side = (u) => ({ userId: u.id, wagerAmount: 0, status: 'active', score: 0, completionTime: null, answers: [] });
+    const { rows: [match] } = await query(
+      `INSERT INTO quiz_matches (id, match_type, category_id, participants, questions, question_start_times, status, escrow_amount, started_at, challenger_id, opponent_id, created_at, updated_at)
+       VALUES (gen_random_uuid(), $1, $2, $3, $4, '{}', 'active', 0, NOW() - INTERVAL '5 seconds', $5, $6, NOW(), NOW()) RETURNING id`,
+      [matchType, category.id, JSON.stringify([side(slow), side(fast)]), JSON.stringify(ids), slow.id, fast.id]);
+    const answer = async (u, i, answerSeconds) => {
+      const res = await api('POST', `/api/quiz/lobby/match/${match.id}/answer`, { token: u.token, body: { questionId: ids[i], answerId: 'a', clientTimestamp: Date.now(), answerSeconds } });
+      expect(res.status).toBe(200);
+      return res.body;
+    };
+    const first = await answer(slow, 0, 0.5);
+    expect(first.opponentAnswer).toBeUndefined(); // nothing given away
+    const second = await answer(fast, 0, 0.5);
+    if (matchType === 'lobby') expect(second.opponentAnswer).toMatchObject({ answer: 'a', correct: true });
+    await sleep(2500);
+    await answer(fast, 1, 0.5);
+    await sleep(1500);
+    await answer(slow, 1, 0); // says it was instant
+    let row;
+    for (let i = 0; i < 40; i++) {
+      row = (await query('SELECT status, winner_id, participants FROM quiz_matches WHERE id = $1', [match.id])).rows[0];
+      if (row.status === 'completed') break;
+      await sleep(250);
+    }
+    expect(row.status).toBe('completed');
+    return row;
+  };
+
+  test('a level score goes to whoever answered faster, and a faked time changes nothing', async () => {
+    const [fast, slow] = [await makeUser(), await makeUser()];
+    const row = await play(fast, slow);
+    const [s, f] = row.participants;
+    expect(s.score).toBe(f.score);
+    const total = (p) => p.answerTimes.reduce((a, b) => a + b, 0);
+    expect(total(f)).toBeLessThan(total(s));
+    expect(row.winner_id).toBe(fast.id);
   });
 });
 

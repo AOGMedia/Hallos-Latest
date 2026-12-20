@@ -24,14 +24,20 @@ const shownSeconds = (answer) => {
   return Number.isFinite(ms) ? Math.min(10, Math.max(0, Math.round(ms / 100) / 10)) : null;
 };
 
-const side = (answer, question) => {
+// The real answering time, kept since games started recording it.
+const recordedSeconds = (participant, answer) => {
+  const t = participant?.answerTimes?.[(participant.answers || []).indexOf(answer?.id)];
+  return Number.isFinite(t) ? t : null;
+};
+
+const side = (answer, question, participant) => {
   if (!answer) return { answer: null, correct: false, seconds: null, points: 0, timedOut: true };
   const timedOut = answer.selectedAnswer === 'timeout';
   const correct = !!answer.isCorrect;
   return {
     answer: timedOut ? null : answer.selectedAnswer,
     correct,
-    seconds: shownSeconds(answer),
+    seconds: recordedSeconds(participant, answer) ?? shownSeconds(answer),
     // The same rule submitAnswer scored with, from the same stored time.
     points: correct ? lobbyService.calculatePoints(question.difficulty, Number(answer.responseTime)) : 0,
     timedOut,
@@ -85,8 +91,8 @@ async function matchSummary(matchId, humanId) {
           options: q.options,
           difficulty: q.difficulty,
           correctAnswer: q.correctAnswer,
-          you: side(answerOf(humanId, id), q),
-          opponent: side(answerOf(botId, id), q),
+          you: side(answerOf(humanId, id), q, me),
+          opponent: side(answerOf(botId, id), q, ai),
         };
       })
       .filter(Boolean),

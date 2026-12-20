@@ -139,9 +139,9 @@ class MatchActor {
       step,
     };
     // The player has finished and is waiting on the results: catch up, same score.
+    // In turns there is nothing to catch up on, and the last answer is watched like the rest.
     const playerDone = this.humanAnsweredAt.length >= this.plan.steps.length;
-    const pace = this.takesTurns ? turnAnswer : answerDueAt;
-    const due = playerDone ? catchUpAnswer(timing) : pace(timing);
+    const due = this.takesTurns ? turnAnswer(timing) : playerDone ? catchUpAnswer(timing) : answerDueAt(timing);
     this.due = due;
     if (due.dueAt === undefined) return; // the player's turn: scheduled again when they answer
     this.timer = setTimeout(() => this.fire(), Math.max(0, due.dueAt - Date.now()));
@@ -157,7 +157,8 @@ class MatchActor {
       const clientTimestamp = this.due?.catchingUp
         ? this.due.clientTimestamp
         : now - reportedSeconds(now, this.due?.viewAt) * 1000;
-      await lobbyService.submitAnswer(this.matchId, this.botUserId, step.questionId, step.option, clientTimestamp);
+      const answerSeconds = this.due?.catchingUp ? this.due.seconds : Math.max(0, now - (this.due?.viewAt ?? now)) / 1000;
+      await lobbyService.submitAnswer(this.matchId, this.botUserId, step.questionId, step.option, clientTimestamp, { answerSeconds });
       this.botAnswered += 1;
       this.lastBotAnswerAt = Date.now();
       this.retries = 0;

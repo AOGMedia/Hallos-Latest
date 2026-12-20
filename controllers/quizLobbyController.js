@@ -258,7 +258,7 @@ exports.submitAnswer = async (req, res) => {
   try {
     const userId = req.user.id;
     const { id: matchId } = req.params;
-    const { questionId, answerId, clientTimestamp } = req.body;
+    const { questionId, answerId, clientTimestamp, answerSeconds } = req.body;
 
     if (!questionId || !answerId) {
       return res.status(400).json({
@@ -272,7 +272,8 @@ exports.submitAnswer = async (req, res) => {
       userId,
       questionId,
       answerId,
-      clientTimestamp || Date.now()
+      clientTimestamp || Date.now(),
+      { answerSeconds }
     );
 
     return res.status(200).json(result);
