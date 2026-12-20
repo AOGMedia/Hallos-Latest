@@ -6,6 +6,7 @@ const questionService = require('../../../services/questionService');
 const settings = require('../settings');
 const accounts = require('./accounts');
 const roster = require('../personas/roster');
+const { TURN_REVEAL_MS } = require('../brain/pacing');
 const storage = require('../storage/ensureTables');
 const { errors } = require('../errors');
 
@@ -80,7 +81,7 @@ async function activeMatchOf(humanId, transaction) {
  * @returns the same shape the quiz app gets when a human accepts a challenge,
  *          plus opponent.isBot, so the existing game screen plays it unchanged.
  */
-async function startMatch(humanId, { opponentKey, categoryId }) {
+async function startMatch(humanId, { opponentKey, categoryId, turns = false }) {
   assertOpen();
   humanId = Number(humanId);
 
@@ -133,6 +134,8 @@ async function startMatch(humanId, { opponentKey, categoryId }) {
           userId: botUserId, wagerAmount: 0, status: 'active', score: 0, completionTime: null, answers: [],
           // Read by lobbyService (no money, no stats) and by anything that shows the opponent.
           isBot: true, personaKey: persona.key, nickname: persona.name, avatarUrl: persona.avatarUrl,
+          // The AI answers first, then the player (lobbyService.isAiTurnMatch, brain/pacing.js).
+          ...(turns ? { turns: true } : {}),
         },
       ],
       questions: questions.map((q) => q.id),
@@ -169,6 +172,8 @@ async function startMatch(humanId, { opponentKey, categoryId }) {
     category: { id: category.id, name: category.name },
     questions: questions.map((q) => ({ id: q.id, questionText: q.questionText, options: q.options, difficulty: q.difficulty })),
     opponent: roster.publicPersona(persona, botUserId),
+    // Only when asked for, so an older quiz app keeps the side-by-side game it knows.
+    ...(turns ? { turns: { revealMs: TURN_REVEAL_MS } } : {}),
   };
 }
 

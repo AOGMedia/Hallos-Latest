@@ -6,7 +6,7 @@ const QuizMatchAnswer = require('../../../models/QuizMatchAnswer');
 const lobbyService = require('../../../services/lobbyService');
 const roster = require('../personas/roster');
 const { buildPlan } = require('../brain/plan');
-const { answerDueAt, catchUpAnswer, reportedSeconds, INTRO_MS } = require('../brain/pacing');
+const { answerDueAt, catchUpAnswer, turnAnswer, reportedSeconds, INTRO_MS } = require('../brain/pacing');
 const knowledge = require('../knowledge');
 
 /**
@@ -47,7 +47,7 @@ class MatchActor {
     const row = rows[0];
     if (!row || row.status !== 'active') return false;
 
-    const match = await QuizMatch.findByPk(this.matchId, { attributes: ['id', 'status', 'startedAt', 'questions', 'categoryId'] });
+    const match = await QuizMatch.findByPk(this.matchId, { attributes: ['id', 'status', 'startedAt', 'questions', 'categoryId', 'participants'] });
     if (!match || match.status !== 'active') {
       await this.finish(match ? match.status : 'missing');
       return false;
@@ -63,6 +63,7 @@ class MatchActor {
     this.humanUserId = Number(row.human_user_id);
     this.startedAt = new Date(match.startedAt).getTime();
     this.questionIds = Array.isArray(match.questions) ? match.questions : [];
+    this.takesTurns = lobbyService.isAiTurnMatch(match);
     this.plan = row.plan || (await this.makePlan(match));
     await this.refreshProgress();
     this.loaded = true;
@@ -139,8 +140,10 @@ class MatchActor {
     };
     // The player has finished and is waiting on the results: catch up, same score.
     const playerDone = this.humanAnsweredAt.length >= this.plan.steps.length;
-    const due = playerDone ? catchUpAnswer(timing) : answerDueAt(timing);
+    const pace = this.takesTurns ? turnAnswer : answerDueAt;
+    const due = playerDone ? catchUpAnswer(timing) : pace(timing);
     this.due = due;
+    if (due.dueAt === undefined) return; // the player's turn: scheduled again when they answer
     this.timer = setTimeout(() => this.fire(), Math.max(0, due.dueAt - Date.now()));
   }
 

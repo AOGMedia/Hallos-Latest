@@ -79,7 +79,45 @@ function catchUpAnswer({ index, startedAt, lastBotAnswerAt, step }) {
   return { dueAt: (index === 0 ? startedAt : lastBotAnswerAt) + CATCH_UP_GAP_MS, clientTimestamp, catchingUp: true };
 }
 
+/**
+ * Turn games: the AI answers first, then the player, one question at a time.
+ *
+ *   - the AI's turn starts once the player has seen the last question's answer
+ *     (TURN_REVEAL_MS) and lasts a few seconds, so nobody waits long
+ *   - the player's turn starts when the AI has answered, with a full clock
+ *
+ * The AI waits for the player as long as it takes; the runtime ends the game
+ * if they have really left.
+ */
+const TURN_INTRO_MS = 6500; // the challenge intro, with the app's hand-over into the game screen
+const TURN_REVEAL_MS = 3500; // long enough to read the right answer and what the AI picked
+const TURN_THINK_MIN_MS = 1500;
+const TURN_THINK_MAX_MS = 5000;
+
+const turnThinkMs = (step) => (step.option === 'timeout'
+  ? TURN_THINK_MAX_MS
+  : Math.min(TURN_THINK_MAX_MS, Math.max(TURN_THINK_MIN_MS, 800 + (step.thinkMs || 0) * 0.45)));
+
+function turnAnswer({ index, startedAt, lastBotAnswerAt, humanAnsweredAt = [], step }) {
+  const humanPrevious = index === 0 ? null : humanAnsweredAt[index - 1];
+  if (index > 0 && !Number.isFinite(humanPrevious)) return { waitingForPlayer: true };
+  const viewAt = Math.max(index === 0 ? startedAt + TURN_INTRO_MS : humanPrevious + TURN_REVEAL_MS, lastBotAnswerAt || 0);
+  return { dueAt: viewAt + turnThinkMs(step), viewAt, waitingForPlayer: false };
+}
+
+/**
+ * When a turn started, for scoring. `latest` is the newest answer by either
+ * side. If it is for this question, the other side just played and the turn
+ * started there; otherwise this is a new question, shown after the reveal.
+ */
+function turnStartedAt({ startedAt, latest, questionId }) {
+  if (!latest) return startedAt + TURN_INTRO_MS;
+  const at = Number(latest.serverTimestamp);
+  return latest.questionId === questionId ? at : at + TURN_REVEAL_MS;
+}
+
 module.exports = {
+  turnAnswer, turnStartedAt, TURN_INTRO_MS, TURN_REVEAL_MS, TURN_THINK_MIN_MS, TURN_THINK_MAX_MS,
   answerDueAt, catchUpAnswer, reportedSeconds,
   INTRO_MS, REVEAL_MS, QUESTION_MS, CLOCK_CAP_MS, MIN_REACTION_MS, CATCH_UP_GAP_MS,
 };

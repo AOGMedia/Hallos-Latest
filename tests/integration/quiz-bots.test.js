@@ -154,6 +154,38 @@ describe('AI players', () => {
   });
 });
 
+describe('a game played in turns', () => {
+  test('the AI goes first, its pick arrives with the player\'s own result, and waiting costs no points', async () => {
+    const start = await api('POST', '/api/quiz/ai/matches', { token: player.token, body: { opponent: 'leo', categoryId: category.id, turns: true } });
+    expect(start.status).toBe(201);
+    const game = start.body.data;
+    expect(game.turns.revealMs).toBeGreaterThan(0);
+
+    const botId = game.opponent.userId;
+    const aiAnswer = async (questionId) => (await query(
+      'SELECT selected_answer, is_correct FROM quiz_match_answers WHERE match_id = $1 AND user_id = $2 AND question_id = $3',
+      [game.matchId, botId, questionId])).rows[0];
+
+    for (const q of game.questions.slice(0, 3)) {
+      let pick;
+      for (let i = 0; i < 80 && !pick; i++) {
+        pick = await aiAnswer(q.id);
+        if (!pick) await sleep(250);
+      }
+      expect(pick).toBeTruthy(); // the AI played first
+      const res = await api('POST', `/api/quiz/lobby/match/${game.matchId}/answer`, {
+        token: player.token, body: { questionId: q.id, answerId: 'a', clientTimestamp: Date.now() },
+      });
+      expect(res.status).toBe(200);
+      expect(res.body.opponentAnswer).toEqual({ answer: pick.selected_answer, correct: pick.is_correct });
+      expect(res.body.correct).toBe(true);
+      expect(res.body.responseTime).toBeLessThan(2); // from the start of their turn, not the AI's
+    }
+    const left = await api('POST', `/api/quiz/lobby/match/${game.matchId}/forfeit`, { token: player.token });
+    expect(left.status).toBe(200);
+  });
+});
+
 describe('saved AI answers', () => {
   const lane = 'test:model';
 
