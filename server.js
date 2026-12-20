@@ -498,6 +498,12 @@ function setupQuizScheduledTasks() {
     }
   });
   
+  // 🕐 Every 2 minutes: close 1v1 games left "active" by a restart mid-game
+  // (refunds the held wagers), so players aren't blocked from new games.
+  cron.schedule('*/2 * * * *', () => {
+    require('./services/stuckMatchSweeper').sweepStuckMatches();
+  });
+
   // 🕐 Every minute: Tournament lifecycle sweep (auto-close registration,
   // auto-start due tournaments, auto-refund under-filled ones)
   cron.schedule('* * * * *', async () => {
