@@ -60,6 +60,7 @@ jest.mock('../../services/websocketManager', () => ({ registerServerPlayer: jest
 // The real lobbyService rules that matter here: one answer per question, the
 // game ends when both sides have answered everything, forfeits end it at once.
 jest.mock('../../services/lobbyService', () => ({
+  isAiTurnMatch: (match) => (match.participants || []).some((p) => p.isBot && p.turns),
   submitAnswer: jest.fn(async (matchId, userId, questionId, option) => {
     world.submitCalls++;
     if (world.match.status !== 'active') throw new Error('Match is not active');
@@ -107,6 +108,59 @@ async function playerAnswers() {
   await require('../../services/lobbyService').submitAnswer(MATCH, HUMAN, q.id, 'a');
   runner.onServerPlayerEvent(BOT, 'opponent_progress', { userId: HUMAN, answersCount: humanAnswers().length });
 }
+
+describe('a game played in turns', () => {
+  const { TURN_INTRO_MS, TURN_REVEAL_MS, TURN_THINK_MIN_MS, TURN_THINK_MAX_MS } = require('../../modules/quizBots/brain/pacing');
+  beforeEach(() => {
+    world.match.participants = [{ userId: HUMAN }, { userId: BOT, isBot: true, turns: true }];
+  });
+
+  test('the AI answers once per question, waits for the player however long they take, then goes again', async () => {
+    await runner.adopt(MATCH);
+    await jest.advanceTimersByTimeAsync(TURN_INTRO_MS);
+    for (let i = 0; i < 10; i++) {
+      await jest.advanceTimersByTimeAsync(TURN_THINK_MAX_MS);
+      expect(botAnswers()).toHaveLength(i + 1);
+      // A slow player (even past the old 11 s cap): the AI never plays ahead.
+      await jest.advanceTimersByTimeAsync(i % 2 ? 2000 : 14000);
+      expect(botAnswers()).toHaveLength(i + 1);
+      await playerAnswers();
+      const answeredAt = Date.now();
+      await jest.advanceTimersByTimeAsync(TURN_REVEAL_MS + TURN_THINK_MIN_MS - 100);
+      if (i < 9) expect(botAnswers()).toHaveLength(i + 1); // the reveal is never cut short
+      expect(Date.now()).toBeGreaterThan(answeredAt);
+    }
+    await jest.advanceTimersByTimeAsync(1000);
+    expect(world.match.status).toBe('completed');
+    expect(world.botRow).toMatchObject({ status: 'ended', end_reason: 'completed' });
+  });
+
+  test('a restart in the middle of the player\'s turn carries on', async () => {
+    await runner.adopt(MATCH);
+    await jest.advanceTimersByTimeAsync(TURN_INTRO_MS + TURN_THINK_MAX_MS);
+    expect(botAnswers()).toHaveLength(1);
+    runner.stopAll();
+    jest.isolateModules(() => {
+      runner = require('../../modules/quizBots/runtime/runner');
+    });
+    await jest.advanceTimersByTimeAsync(21000);
+    await runner.sweep();
+    expect(botAnswers()).toHaveLength(1); // still the player's turn
+    await playerAnswers();
+    await jest.advanceTimersByTimeAsync(TURN_REVEAL_MS + TURN_THINK_MAX_MS);
+    expect(botAnswers()).toHaveLength(2);
+  });
+
+  test('a player who leaves on their turn still ends the game', async () => {
+    await runner.adopt(MATCH);
+    for (let t = 0; t < 110000; t += 3000) {
+      await jest.advanceTimersByTimeAsync(3000);
+      await runner.sweep();
+    }
+    expect(world.forfeits).toEqual([HUMAN]);
+    expect(botAnswers()).toHaveLength(1);
+  });
+});
 
 describe('the AI side of a game', () => {
   test('plays all ten questions in step with the player, then the game ends', async () => {

@@ -364,7 +364,9 @@ class WebSocketManager {
           correct: result.correct,
           correctAnswer: result.correctAnswer,
           pointsEarned: result.pointsEarned,
-          responseTime: result.responseTime
+          responseTime: result.responseTime,
+          // AI games played in turns only: what the AI picked.
+          ...(result.opponentAnswer ? { opponentAnswer: result.opponentAnswer } : {})
         });
 
         console.log(`[WebSocket] User ${userId} answered question ${questionId} in match ${matchId}`);

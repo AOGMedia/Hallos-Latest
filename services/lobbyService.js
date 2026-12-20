@@ -37,6 +37,12 @@ class LobbyService {
     return participants.some(p => p && p.isBot === true);
   }
 
+  /** An AI game played in turns: the AI answers each question first, then the player. */
+  isAiTurnMatch(match) {
+    const participants = Array.isArray(match?.participants) ? match.participants : [];
+    return participants.some(p => p && p.isBot === true && p.turns === true);
+  }
+
   /**
    * Calculate points for a correct answer based on difficulty and response time
    * @param {string} difficulty - 'easy' | 'medium' | 'hard'
@@ -626,19 +632,30 @@ class LobbyService {
       // no new schema needed. match.questionStartTimes is left in the model
       // unused rather than migrated away, matching how
       // QuizTournamentRound.questionStartTimes was already retired the same way.
+      //
+      // AI games played in turns: a turn starts when the other side has
+      // played, so the newest answer by EITHER side sets the clock. Waiting
+      // for the AI never uses up the player's time.
+      const aiTurns = this.isAiTurnMatch(match);
       const serverTime = Date.now();
       const priorAnswer = await QuizMatchAnswer.findOne({
-        where: { matchId, userId },
+        where: aiTurns ? { matchId } : { matchId, userId },
         order: [['serverTimestamp', 'DESC']],
         transaction: t
       });
-      const questionStartTime = priorAnswer
+      const questionStartTime = aiTurns
+        ? require('../modules/quizBots/brain/pacing').turnStartedAt({
+            startedAt: new Date(match.startedAt).getTime(), latest: priorAnswer, questionId
+          })
+        : priorAnswer
         ? Number(priorAnswer.serverTimestamp)
         : new Date(match.startedAt).getTime();
 
       const elapsed = Math.max((serverTime - questionStartTime) / 1000, 0);
 
-      if (elapsed > 12 && answerId.toLowerCase() !== 'timeout') {
+      // Turn games skip this: nothing is at stake, the app times the player's
+      // turn, and the AI may be picking the game up after a server restart.
+      if (!aiTurns && elapsed > 12 && answerId.toLowerCase() !== 'timeout') {
          // Even if timeout, we must record the answer as timeout so the game can end
          // If elapsed > 12 but answerId != 'timeout', it's a late submission
          // The client automatically sends 'timeout' after 12 seconds anyway
@@ -735,7 +752,11 @@ class LobbyService {
         correct: isCorrect,
         correctAnswer: question.correctAnswer,
         pointsEarned,
-        responseTime: adjustedTime
+        responseTime: adjustedTime,
+        // What the AI picked, only now that the player's own answer is in.
+        ...(aiTurns && !participant.isBot && priorAnswer && priorAnswer.questionId === questionId
+          ? { opponentAnswer: { answer: priorAnswer.selectedAnswer, correct: !!priorAnswer.isCorrect } }
+          : {})
       };
     });
   }
