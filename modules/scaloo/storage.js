@@ -40,7 +40,8 @@ const STATEMENTS = [
   'CREATE INDEX IF NOT EXISTS ix_scaloo_ms_lead ON scaloo_leads_milestones (lead_id)',
   // When Scaloo accepted the milestone, and when we last tried to send it.
   'ALTER TABLE scaloo_leads_milestones ADD COLUMN IF NOT EXISTS sent_at TIMESTAMPTZ(3)',
-  'ALTER TABLE scaloo_leads_milestones ADD COLUMN IF NOT EXISTS send_attempted_at TIMESTAMPTZ(3)'
+  'ALTER TABLE scaloo_leads_milestones ADD COLUMN IF NOT EXISTS send_attempted_at TIMESTAMPTZ(3)',
+  'CREATE INDEX IF NOT EXISTS ix_scaloo_ms_unsent ON scaloo_leads_milestones (send_attempted_at) WHERE sent_at IS NULL'
 ];
 
 /** Creates the tables at boot (Render never runs migrations). Never throws. */

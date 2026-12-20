@@ -22,6 +22,16 @@ const row = (id, leadId, event, extra = {}) => ({
   happened_at: '2026-12-19T12:30:00.000Z', proof_ref: `ref-${id}`, amount: null, currency: null, ...extra
 });
 
+/** Answers as their endpoint does: a status for every event it was sent. */
+const reply = (options, status = 'recorded') => ({
+  ok: true,
+  status: 200,
+  json: async () => {
+    const { lead_id: leadId, events } = theirOpen(JSON.parse(options.body));
+    return { ok: true, results: [{ lead_id: leadId, status: 'accepted', events: events.map((e) => ({ event_id: e.event_id, status })) }] };
+  }
+});
+
 let rows;
 const marked = (column) => sequelize.query.mock.calls.filter(([sql]) => sql.includes(`SET ${column}`)).map(([, o]) => o.replacements.ids);
 
@@ -31,7 +41,7 @@ beforeEach(() => {
   rows = [];
   sequelize.query.mockReset();
   sequelize.query.mockImplementation(async (sql) => (sql.includes('SELECT') ? rows : []));
-  global.fetch = jest.fn(async () => ({ ok: true, status: 200 }));
+  global.fetch = jest.fn(async (url, options) => reply(options));
   jest.spyOn(console, 'log').mockImplementation(() => {});
   jest.spyOn(console, 'warn').mockImplementation(() => {});
 });
@@ -69,11 +79,21 @@ it('leaves refused and unreachable events unsent for the next pass', async () =>
   global.fetch
     .mockResolvedValueOnce({ ok: false, status: 400 })
     .mockRejectedValueOnce(Object.assign(new Error('slow'), { name: 'TimeoutError' }))
-    .mockResolvedValueOnce({ ok: true, status: 200 });
+    .mockImplementationOnce(async (url, options) => reply(options, 'duplicate'));
 
   expect(await pushOnce()).toBe(1);
   expect(marked('sent_at')).toEqual([['3']]);
   expect(marked('send_attempted_at')).toEqual([['1'], ['2'], ['3']]);
+});
+
+it('keeps a milestone unsent when a 200 reply does not confirm it', async () => {
+  rows = [row(1, 'lead-a', 'creator_signed_up'), row(2, 'lead-a', 'course_created'), row(3, 'lead-b', 'creator_signed_up')];
+  global.fetch
+    .mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ ok: true, results: [{ events: [{ event_id: '1', status: 'recorded' }, { event_id: '2', status: 'rejected' }] }] }) })
+    .mockResolvedValueOnce({ ok: true, status: 200, json: async () => { throw new SyntaxError('not json'); } });
+
+  expect(await pushOnce()).toBe(1);
+  expect(marked('sent_at')).toEqual([['1']]);
 });
 
 it('stops after five failures in a row', async () => {

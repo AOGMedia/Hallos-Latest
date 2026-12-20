@@ -1,7 +1,7 @@
 /**
  * Sends each recorded milestone to Scaloo, sealed like every other message: one request per lead,
- * carrying that lead's unsent events. A milestone counts as sent only once they answer 2xx, so anything
- * refused or lost is tried again on the next pass. Only the HTTP status is ever logged.
+ * carrying that lead's unsent events. A milestone counts as sent only once their reply says they hold
+ * it, so anything refused, ignored or lost is tried again on the next pass. No body is ever logged.
  */
 const { QueryTypes } = require('sequelize');
 const sequelize = require('../../config/db');
@@ -12,6 +12,7 @@ const DEFAULT_URL = 'https://app.usescaloo.com/api/public/attribution/direct';
 const BATCH = 200;
 const TIMEOUT_MS = 10000;
 const GIVE_UP_AFTER = 5; // failures in a row: they are probably down, so wait for the next pass
+const HELD = ['recorded', 'duplicate']; // their per-event answers that mean they have it
 
 const UNSENT = `
   SELECT m.id, m.lead_id, l.sl_cid, m.event_name, m.happened_at, m.proof_ref, m.amount, m.currency
@@ -29,7 +30,9 @@ const seal = (cipher, message) => {
   return { ...(site ? { site } : {}), ...cipher.encrypt(message) };
 };
 
+/** Which of the message's event ids Scaloo confirmed, and why not when some are missing. */
 async function deliver(cipher, message) {
+  const nothing = (reason) => ({ held: new Set(), reason });
   try {
     const response = await fetch(process.env.SCALOO_EVENTS_URL || DEFAULT_URL, {
       method: 'POST',
@@ -38,9 +41,15 @@ async function deliver(cipher, message) {
       redirect: 'error',
       signal: AbortSignal.timeout(TIMEOUT_MS)
     });
-    return response.ok ? null : `HTTP ${response.status}`;
+    if (!response.ok) return nothing(`HTTP ${response.status}`);
+
+    const reply = await response.json();
+    const events = (reply?.results || []).flatMap((result) => result?.events || []);
+    const held = new Set(events.filter((event) => HELD.includes(event?.status)).map((event) => String(event.event_id)));
+    const complete = message.events.every((event) => held.has(event.event_id));
+    return { held, reason: complete ? null : 'their reply did not confirm it' };
   } catch (error) {
-    return error.name;
+    return nothing(error.name);
   }
 }
 
@@ -59,16 +68,19 @@ async function pushOnce() {
   for (const [leadId, events] of byLead) {
     const ids = events.map((event) => event.id);
     await mark('send_attempted_at', ids);
-    const failure = await deliver(cipher, { lead_id: leadId, sl_cid: events[0].sl_cid || null, events: events.map(toEvent) });
-    if (failure) {
-      reason = failure;
-      failures += 1;
-      if (failures >= GIVE_UP_AFTER) break;
+    const answer = await deliver(cipher, { lead_id: leadId, sl_cid: events[0].sl_cid || null, events: events.map(toEvent) });
+    const confirmed = ids.filter((id) => answer.held.has(String(id)));
+    if (confirmed.length) {
+      await mark('sent_at', confirmed);
+      sent += confirmed.length;
+    }
+    if (!answer.reason) {
+      failures = 0;
       continue;
     }
-    failures = 0;
-    await mark('sent_at', ids);
-    sent += ids.length;
+    reason = answer.reason;
+    failures += 1;
+    if (failures >= GIVE_UP_AFTER) break;
   }
 
   if (sent) console.log(`[Scaloo] sent ${sent} milestone(s)`);
