@@ -134,7 +134,7 @@ async function startMatch(humanId, { opponentKey, categoryId, turns = false }) {
           userId: botUserId, wagerAmount: 0, status: 'active', score: 0, completionTime: null, answers: [],
           // Read by lobbyService (no money, no stats) and by anything that shows the opponent.
           isBot: true, personaKey: persona.key, nickname: persona.name, avatarUrl: persona.avatarUrl,
-          // The AI answers first, then the player (lobbyService.isAiTurnMatch, brain/pacing.js).
+          // The player answers first, then the AI (lobbyService.isAiTurnMatch, brain/pacing.js).
           ...(turns ? { turns: true } : {}),
         },
       ],

@@ -107,16 +107,20 @@ describe('when the player has finished first', () => {
 describe('turns', () => {
   const { turnAnswer, turnStartedAt, TURN_INTRO_MS, TURN_REVEAL_MS, TURN_THINK_MIN_MS, TURN_THINK_MAX_MS } = require('../../modules/quizBots/brain/pacing');
 
-  test('the AI waits for the player, then plays after the reveal', () => {
-    expect(turnAnswer({ index: 1, startedAt: T0, lastBotAnswerAt: T0 + 8000, humanAnsweredAt: [], step: step(3000) })).toEqual({ waitingForPlayer: true });
-    const due = turnAnswer({ index: 1, startedAt: T0, lastBotAnswerAt: T0 + 8000, humanAnsweredAt: [T0 + 30000], step: step(3000) });
-    expect(due.viewAt).toBe(T0 + 30000 + TURN_REVEAL_MS);
+  test('the player goes first; the AI starts the moment they have answered', () => {
+    expect(turnAnswer({ index: 1, lastBotAnswerAt: T0 + 8000, humanAnsweredAt: [T0 + 5000], step: step(3000) })).toEqual({ waitingForPlayer: true });
+    const due = turnAnswer({ index: 1, lastBotAnswerAt: T0 + 8000, humanAnsweredAt: [T0 + 5000, T0 + 30000], step: step(3000) });
+    expect(due.viewAt).toBe(T0 + 30000);
   });
 
-  test.each([[0, 'a'], [4000, 'a'], [20000, 'a'], [0, 'timeout']])('nobody waits long (thinks %i ms, %s)', (ms, option) => {
-    const due = turnAnswer({ index: 0, startedAt: T0, step: step(ms, option) });
-    expect(due.dueAt - T0 - TURN_INTRO_MS).toBeGreaterThanOrEqual(TURN_THINK_MIN_MS);
-    expect(due.dueAt - T0 - TURN_INTRO_MS).toBeLessThanOrEqual(TURN_THINK_MAX_MS);
+  test.each([[0], [4000], [20000]])('nobody waits long (thinks %i ms)', (ms) => {
+    const due = turnAnswer({ index: 0, humanAnsweredAt: [T0], step: step(ms) });
+    expect(due.dueAt - T0).toBeGreaterThanOrEqual(TURN_THINK_MIN_MS);
+    expect(due.dueAt - T0).toBeLessThanOrEqual(TURN_THINK_MAX_MS);
+  });
+
+  test('running out of time takes the full clock, so the time shown is true', () => {
+    expect(turnAnswer({ index: 0, humanAnsweredAt: [T0], step: step(null, 'timeout') }).dueAt).toBe(T0 + QUESTION_MS);
   });
 
   test('each clock starts when the other side has played', () => {

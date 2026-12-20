@@ -24,6 +24,8 @@ const activeUserTracker = require('./activeUserTracker');
  * 7. Escrowed funds released to winner
  */
 
+const answerTime = require('./answerTime');
+
 class LobbyService {
   /**
    * True for a free practice game against an AI player (modules/quizBots): one
@@ -37,7 +39,7 @@ class LobbyService {
     return participants.some(p => p && p.isBot === true);
   }
 
-  /** An AI game played in turns: the AI answers each question first, then the player. */
+  /** An AI game played in turns: the player answers each question first, then the AI. */
   isAiTurnMatch(match) {
     const participants = Array.isArray(match?.participants) ? match.participants : [];
     return participants.some(p => p && p.isBot === true && p.turns === true);
@@ -576,9 +578,11 @@ class LobbyService {
    * @param {string} questionId - Question UUID
    * @param {string} answerId - Selected answer ('a', 'b', 'c', or 'd')
    * @param {number} clientTimestamp - Client timestamp when answer was submitted
+   * @param {Object} [options]
+   * @param {number} [options.answerSeconds] - how long the app says the player took (see answerTime.js)
    * @returns {Promise<{success: boolean, correct: boolean, responseTime: number}>}
    */
-  async submitAnswer(matchId, userId, questionId, answerId, clientTimestamp) {
+  async submitAnswer(matchId, userId, questionId, answerId, clientTimestamp, { answerSeconds } = {}) {
     return await QuizMatch.sequelize.transaction(async (t) => {
       // 1. Fetch match with row-level lock to prevent concurrent JSONB overwrites
       const match = await QuizMatch.findByPk(matchId, { lock: t.LOCK.UPDATE, transaction: t });
@@ -670,7 +674,26 @@ class LobbyService {
       // stats — past what the question was actually open for.
       const clientTimeInt = Math.floor(Number(clientTimestamp));
       const latency = serverTime - clientTimeInt;
-      const adjustedTime = Math.min(Math.max(elapsed - (latency / 1000), 0), 10);
+      let adjustedTime = Math.min(Math.max(elapsed - (latency / 1000), 0), 10);
+
+      // How long they really took, shown to both players and used to settle a tie.
+      const claimed = Number.isFinite(Number(answerSeconds)) && answerSeconds != null
+        ? Number(answerSeconds)
+        : latency / 1000;
+      const shownAfter = aiTurns ? 0 : priorAnswer ? answerTime.REVEAL_SECONDS : answerTime.INTRO_SECONDS;
+      const answeredIn = answerTime.answerSeconds({
+        timedOut: answerId.toLowerCase() === 'timeout',
+        claimed,
+        // The AI runs here on the server, so its own figure is exact.
+        measured: participant.isBot ? 0 : elapsed - shownAfter,
+        slack: priorAnswer ? 0 : answerTime.FIRST_QUESTION_SLACK
+      });
+
+      // Speed points go by how long the player took to answer. The figure above
+      // is really the gap before the question appeared: it gave the points to
+      // every slow answer, and took them away on question 1 when a page opened
+      // slowly. Tournament matches keep their own rule.
+      if (match.matchType !== 'tournament') adjustedTime = answeredIn;
 
       // Check if answer is correct
       const isCorrect = (answerId.toLowerCase() !== 'timeout') && (question.correctAnswer === answerId.toLowerCase());
@@ -691,6 +714,18 @@ class LobbyService {
         serverTimestamp: serverTime,
         latency: Math.floor(latency)
       }, { transaction: t });
+
+      if (!Array.isArray(participant.answerTimes)) participant.answerTimes = [];
+      participant.answerTimes.push(answeredIn);
+
+      // Once both have answered this question, each can see what the other
+      // picked. Before that nothing is shared: it would give the answer away.
+      const otherAnswer = match.matchType === 'tournament' ? null : await QuizMatchAnswer.findOne({
+        where: { matchId, questionId, userId: { [require('sequelize').Op.ne]: userId } },
+        transaction: t
+      });
+      const other = otherAnswer && match.participants.find(p => p.userId === otherAnswer.userId);
+      const otherSeconds = other?.answerTimes?.[(other.answers || []).indexOf(otherAnswer.id)];
 
       // Update participant's answers array and score with actual points
       participant.answers.push(answer.id);
@@ -714,7 +749,10 @@ class LobbyService {
               score: participant.score,       // cumulative points (not count)
               pointsEarned,                   // points from this answer
               answersCount: participant.answers.length,
-              totalQuestions: match.questions.length
+              totalQuestions: match.questions.length,
+              correct: isCorrect,
+              answerSeconds: answeredIn,
+              ...(otherAnswer ? { answer: answerId.toLowerCase() } : {})
             };
 
             // Emit to match room
@@ -753,9 +791,10 @@ class LobbyService {
         correctAnswer: question.correctAnswer,
         pointsEarned,
         responseTime: adjustedTime,
-        // What the AI picked, only now that the player's own answer is in.
-        ...(aiTurns && !participant.isBot && priorAnswer && priorAnswer.questionId === questionId
-          ? { opponentAnswer: { answer: priorAnswer.selectedAnswer, correct: !!priorAnswer.isCorrect } }
+        answerSeconds: answeredIn,
+        // What the other player picked, when they got there first.
+        ...(otherAnswer
+          ? { opponentAnswer: { answer: otherAnswer.selectedAnswer, correct: !!otherAnswer.isCorrect, answerSeconds: otherSeconds ?? null } }
           : {})
       };
     });
@@ -817,9 +856,15 @@ class LobbyService {
       } else if (p2.score > p1.score) {
         winnerId = p2.userId;
       } else {
-        // Tie on score, use completion time
-        const p1Time = p1.completionTime === Infinity ? Infinity : (p1.completionTime || 0);
-        const p2Time = p2.completionTime === Infinity ? Infinity : (p2.completionTime || 0);
+        // Tie on score: the faster player wins. Their own answering time, added
+        // up, is the fair measure; completionTime also counts time spent
+        // waiting. Tournaments, and games begun before times were kept, use
+        // completionTime as they always have.
+        const p1Total = answerTime.totalSeconds(p1);
+        const p2Total = answerTime.totalSeconds(p2);
+        const fair = match.matchType !== 'tournament' && p1Total !== null && p2Total !== null && p1Total !== p2Total;
+        const p1Time = fair ? p1Total : p1.completionTime === Infinity ? Infinity : (p1.completionTime || 0);
+        const p2Time = fair ? p2Total : p2.completionTime === Infinity ? Infinity : (p2.completionTime || 0);
         winnerId = p1Time <= p2Time ? p1.userId : p2.userId;
       }
 
@@ -856,6 +901,7 @@ class LobbyService {
         scores[p.userId] = {
           correct: p.score,
           totalTime: p.completionTime === Infinity ? 0 : p.completionTime,
+          answerSeconds: answerTime.totalSeconds(p),
           score: p.score
         };
         earnings[p.userId] = p.userId === winnerId ? match.escrowAmount : 0;
