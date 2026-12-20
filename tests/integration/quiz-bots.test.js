@@ -225,6 +225,28 @@ describe('a person-vs-person game', () => {
     return row;
   };
 
+  test('a slow page does not cost the speed points; a slow answer does', async () => {
+    const [quick, slow] = [await makeUser(), await makeUser()];
+    const ids = questionIds.slice(0, 2); // both easy: 5 points, 8 with speed
+    const side = (u) => ({ userId: u.id, wagerAmount: 0, status: 'active', score: 0, completionTime: null, answers: [] });
+    const { rows: [match] } = await query(
+      `INSERT INTO quiz_matches (id, match_type, category_id, participants, questions, question_start_times, status, escrow_amount, started_at, challenger_id, opponent_id, created_at, updated_at)
+       VALUES (gen_random_uuid(), 'lobby', $1, $2, $3, '{}', 'active', 0, NOW() - ($6 || ' seconds')::interval, $4, $5, NOW(), NOW()) RETURNING id`,
+      [category.id, JSON.stringify([side(quick), side(slow)]), JSON.stringify(ids), quick.id, slow.id, '9.5']);
+    const first = (u, answerSeconds) => api('POST', `/api/quiz/lobby/match/${match.id}/answer`, {
+      token: u.token, body: { questionId: ids[0], answerId: 'a', clientTimestamp: Date.now() - Math.floor(answerSeconds) * 1000, answerSeconds } });
+    const a = await first(quick, 2); // the page took 7.5 seconds to show, the answer 2
+    expect(a.body.pointsEarned).toBe(8);
+    const b = await first(slow, 7);
+    expect(b.body.pointsEarned).toBe(5);
+
+    // Question 2 goes by the same rule: 1 second earns them, 7 does not.
+    const second = (u, answerSeconds) => api('POST', `/api/quiz/lobby/match/${match.id}/answer`, {
+      token: u.token, body: { questionId: ids[1], answerId: 'a', clientTimestamp: Date.now() - answerSeconds * 1000, answerSeconds } });
+    expect((await second(quick, 1)).body.pointsEarned).toBe(8);
+    expect((await second(slow, 7)).body.pointsEarned).toBe(5);
+  });
+
   test('a level score goes to whoever answered faster, and a faked time changes nothing', async () => {
     const [fast, slow] = [await makeUser(), await makeUser()];
     const row = await play(fast, slow);

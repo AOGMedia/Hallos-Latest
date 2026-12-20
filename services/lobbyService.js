@@ -674,7 +674,26 @@ class LobbyService {
       // stats — past what the question was actually open for.
       const clientTimeInt = Math.floor(Number(clientTimestamp));
       const latency = serverTime - clientTimeInt;
-      const adjustedTime = Math.min(Math.max(elapsed - (latency / 1000), 0), 10);
+      let adjustedTime = Math.min(Math.max(elapsed - (latency / 1000), 0), 10);
+
+      // How long they really took, shown to both players and used to settle a tie.
+      const claimed = Number.isFinite(Number(answerSeconds)) && answerSeconds != null
+        ? Number(answerSeconds)
+        : latency / 1000;
+      const shownAfter = aiTurns ? 0 : priorAnswer ? answerTime.REVEAL_SECONDS : answerTime.INTRO_SECONDS;
+      const answeredIn = answerTime.answerSeconds({
+        timedOut: answerId.toLowerCase() === 'timeout',
+        claimed,
+        // The AI runs here on the server, so its own figure is exact.
+        measured: participant.isBot ? 0 : elapsed - shownAfter,
+        slack: priorAnswer ? 0 : answerTime.FIRST_QUESTION_SLACK
+      });
+
+      // Speed points go by how long the player took to answer. The figure above
+      // is really the gap before the question appeared: it gave the points to
+      // every slow answer, and took them away on question 1 when a page opened
+      // slowly. Tournament matches keep their own rule.
+      if (match.matchType !== 'tournament') adjustedTime = answeredIn;
 
       // Check if answer is correct
       const isCorrect = (answerId.toLowerCase() !== 'timeout') && (question.correctAnswer === answerId.toLowerCase());
@@ -696,19 +715,6 @@ class LobbyService {
         latency: Math.floor(latency)
       }, { transaction: t });
 
-      // How long they really took, shown to both players and used to settle a tie.
-      // (responseTime above is what points are worked out from, and stays as it was.)
-      const claimed = Number.isFinite(Number(answerSeconds)) && answerSeconds != null
-        ? Number(answerSeconds)
-        : latency / 1000;
-      const shownAfter = aiTurns ? 0 : priorAnswer ? answerTime.REVEAL_SECONDS : answerTime.INTRO_SECONDS;
-      const answeredIn = answerTime.answerSeconds({
-        timedOut: answerId.toLowerCase() === 'timeout',
-        claimed,
-        // The AI runs here on the server, so its own figure is exact.
-        measured: participant.isBot ? 0 : elapsed - shownAfter,
-        slack: priorAnswer ? 0 : answerTime.FIRST_QUESTION_SLACK
-      });
       if (!Array.isArray(participant.answerTimes)) participant.answerTimes = [];
       participant.answerTimes.push(answeredIn);
 
