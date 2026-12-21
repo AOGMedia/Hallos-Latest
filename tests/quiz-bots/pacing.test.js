@@ -119,8 +119,12 @@ describe('turns', () => {
     expect(due.dueAt - T0).toBeLessThanOrEqual(TURN_THINK_MAX_MS);
   });
 
-  test('running out of time takes the full clock, so the time shown is true', () => {
-    expect(turnAnswer({ index: 0, humanAnsweredAt: [T0], step: step(null, 'timeout') }).dueAt).toBe(T0 + QUESTION_MS);
+  test('the AI turn never runs past its short clock', () => {
+    // The AI's turn clock is short: running out of time ends it, a pick lands before.
+    const { TURN_CLOCK_MS } = require('../../modules/quizBots/brain/pacing');
+    expect(turnAnswer({ index: 0, humanAnsweredAt: [T0], step: step(null, 'timeout') }).dueAt).toBe(T0 + TURN_CLOCK_MS);
+    expect(TURN_THINK_MAX_MS).toBeLessThan(TURN_CLOCK_MS);
+    expect(turnAnswer({ index: 0, humanAnsweredAt: [T0], step: step(9200) }).dueAt - T0).toBeLessThan(TURN_CLOCK_MS);
   });
 
   test('each clock starts when the other side has played', () => {

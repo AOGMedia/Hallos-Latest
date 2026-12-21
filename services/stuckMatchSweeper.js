@@ -9,13 +9,18 @@
  *
  * A real game takes a few minutes, so a lobby game still active STUCK_AFTER_MS
  * after it began is abandoned: it is closed as cancelled and every player gets
- * back exactly what the ledger shows they put in. AI games are left alone (the
- * quizBots runner closes those itself); tournament games have their own sweeps.
+ * back exactly what the ledger shows they put in. Tournament games have their
+ * own sweeps.
+ *
+ * AI games are normally closed by the quizBots runner itself. As a last resort,
+ * one still active AI_STUCK_AFTER_MS after it began is closed here too (nothing
+ * is staked in an AI game, so no money moves).
  */
 const sequelize = require('../config/db');
 const quizWalletService = require('./quizWalletService');
 
 const STUCK_AFTER_MS = 30 * 60 * 1000; // matches getActiveMatchForUser's resume window
+const AI_STUCK_AFTER_MS = 20 * 60 * 1000; // an AI game takes 2 to 3 minutes; the runner gives up at 15
 const BATCH = 50;
 
 async function hasBotTable() {
@@ -23,24 +28,25 @@ async function hasBotTable() {
   return Boolean(row && row.ok);
 }
 
-async function findStuck(now) {
-  const excludeBots = (await hasBotTable())
-    ? 'AND NOT EXISTS (SELECT 1 FROM quiz_bot_matches b WHERE b.match_id = m.id)'
-    : '';
+async function findStuck(now, bots) {
+  // People's games after 30 minutes; AI games (when the AI tables exist) after 20.
+  const isBot = 'EXISTS (SELECT 1 FROM quiz_bot_matches b WHERE b.match_id = m.id)';
+  const age = bots
+    ? `((NOT ${isBot} AND COALESCE(m.started_at, m.created_at) < :cutoff)
+        OR (${isBot} AND COALESCE(m.started_at, m.created_at) < :aiCutoff))`
+    : 'COALESCE(m.started_at, m.created_at) < :cutoff';
   const [rows] = await sequelize.query(
     `SELECT m.id FROM quiz_matches m
-      WHERE m.status = 'active' AND m.match_type = 'lobby'
-        AND COALESCE(m.started_at, m.created_at) < :cutoff
-        ${excludeBots}
+      WHERE m.status = 'active' AND m.match_type = 'lobby' AND ${age}
       ORDER BY m.created_at
       LIMIT ${BATCH}`,
-    { replacements: { cutoff: new Date(now - STUCK_AFTER_MS) } }
+    { replacements: { cutoff: new Date(now - STUCK_AFTER_MS), aiCutoff: new Date(now - AI_STUCK_AFTER_MS) } }
   );
   return rows.map((r) => r.id);
 }
 
 /** Closes one game and refunds its held wagers, all or nothing. Returns what it did. */
-async function closeOne(matchId) {
+async function closeOne(matchId, bots = false) {
   return sequelize.transaction(async (t) => {
     // Claim it: if anything ended it meanwhile, this matches nothing and we stop.
     const [claimed] = await sequelize.query(
@@ -50,6 +56,16 @@ async function closeOne(matchId) {
       { replacements: { id: matchId }, transaction: t }
     );
     if (!claimed.length) return { matchId, closed: false, refunds: [] };
+
+    // An AI game: tell the AI runner it's over, so it stops and frees its place.
+    if (bots) {
+      await sequelize.query(
+        `UPDATE quiz_bot_matches
+            SET status = 'ended', end_reason = 'stuck', ended_at = now(), runner_id = NULL, lease_until = NULL
+          WHERE match_id = :id AND status = 'active'`,
+        { replacements: { id: matchId }, transaction: t }
+      );
+    }
 
     const [ledger] = await sequelize.query(
       `SELECT user_id, type, SUM(amount)::numeric AS total
@@ -92,9 +108,10 @@ async function sweepStuckMatches(now = Date.now()) {
   running = true;
   const done = [];
   try {
-    for (const matchId of await findStuck(now)) {
+    const bots = await hasBotTable();
+    for (const matchId of await findStuck(now, bots)) {
       try {
-        const result = await closeOne(matchId);
+        const result = await closeOne(matchId, bots);
         if (result.closed) {
           done.push(result);
           const paid = result.refunds.map((r) => `${r.userId}:${r.amount}`).join(', ') || 'no wagers';
@@ -112,4 +129,4 @@ async function sweepStuckMatches(now = Date.now()) {
   return done;
 }
 
-module.exports = { sweepStuckMatches, closeOne, STUCK_AFTER_MS };
+module.exports = { sweepStuckMatches, closeOne, STUCK_AFTER_MS, AI_STUCK_AFTER_MS };

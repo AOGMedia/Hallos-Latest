@@ -915,6 +915,7 @@ class LobbyService {
           const participant2 = match.participants.find(p => p.userId !== match.challengerId) || match.participants[1];
           
           const payload = {
+            matchId,
             winnerId,
             player1Score: participant1?.score ?? 0,
             player2Score: participant2?.score ?? 0,

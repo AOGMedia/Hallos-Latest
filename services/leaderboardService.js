@@ -13,6 +13,11 @@ const { createRedisClient } = require('../config/redis');
  * - 5-minute cache TTL
  */
 
+// A player's total for the global list. Missing values count as 0, so a
+// half-filled stats row never jumps to the top.
+const GLOBAL_TOTAL =
+  "(COALESCE((lobby_stats->>'totalWinnings')::numeric, 0) + COALESCE((tournament_stats->>'totalPrizeMoney')::numeric, 0))";
+
 class LeaderboardService {
   constructor() {
     this.redis = null;
@@ -105,7 +110,10 @@ class LeaderboardService {
     const { page = 1, limit = 50, userId = null } = options;
     const cacheKey = `${this.CACHE_PREFIX}global:page${page}:limit${limit}`;
 
-    return this.getCachedOrFetch(cacheKey, async () => {
+    // The list is the same for everyone and cached. The asking player's own
+    // rank and the players around them are worked out per request: inside the
+    // cache, the first player's rank was shown to everyone for five minutes.
+    const shared = await this.getCachedOrFetch(cacheKey, async () => {
       const offset = (page - 1) * limit;
 
       // Get top players by total winnings (lobby + tournament)
@@ -117,14 +125,7 @@ class LeaderboardService {
             attributes: ['id', 'firstname', 'lastname', 'email']
           }
         ],
-        order: [
-          [
-            require('sequelize').literal(
-              "((lobby_stats->>'totalWinnings')::numeric + (tournament_stats->>'totalPrizeMoney')::numeric)"
-            ),
-            'DESC'
-          ]
-        ],
+        order: this.globalOrder(),
         limit,
         offset
       });
@@ -133,75 +134,94 @@ class LeaderboardService {
       const totalPlayers = await UserQuizStats.count();
 
       // Format rankings
-      const rankings = stats.map((stat, index) => {
-        const lobbyWinnings = parseFloat(stat.lobbyStats?.totalWinnings || 0);
-        const tournamentPrizes = parseFloat(stat.tournamentStats?.totalPrizeMoney || 0);
-        const totalWinnings = lobbyWinnings + tournamentPrizes;
-
-        return {
-          rank: offset + index + 1,
-          userId: stat.userId,
-          nickname: stat.nickname || `Player_${stat.userId}`,
-          avatarUrl: stat.avatarUrl || null,
-          totalWinnings,
-          lobbyWinnings,
-          tournamentPrizes,
-          lobbyStats: {
-            matches: stat.lobbyStats?.totalMatches || 0,
-            wins: stat.lobbyStats?.wins || 0,
-            winRate: stat.lobbyStats?.winRate || 0
-          },
-          tournamentStats: {
-            entered: stat.tournamentStats?.tournamentsEntered || 0,
-            won: stat.tournamentStats?.tournamentsWon || 0,
-            top3: stat.tournamentStats?.top3Finishes || 0
-          }
-        };
-      });
-
-      // Get user's rank if userId provided
-      let userRank = null;
-      if (userId) {
-        userRank = await this.getUserRank(userId);
-      }
+      const rankings = stats.map((stat, index) => this.formatGlobalEntry(stat, offset + index + 1));
 
       return {
         rankings,
-        userRank,
         totalPlayers,
         page,
         totalPages: Math.ceil(totalPlayers / limit)
       };
     });
+
+    let userRank = null;
+    let around = [];
+    if (userId) {
+      try {
+        userRank = await this.getUserRank(userId);
+        if (userRank) around = await this.getAroundRank(userRank);
+      } catch (error) {
+        console.error('[Leaderboard] Own rank lookup failed:', error.message);
+      }
+    }
+    return { ...shared, userRank, around };
+  }
+
+  /** One row of the global list. */
+  formatGlobalEntry(stat, rank) {
+    const lobbyWinnings = parseFloat(stat.lobbyStats?.totalWinnings || 0);
+    const tournamentPrizes = parseFloat(stat.tournamentStats?.totalPrizeMoney || 0);
+    return {
+      rank,
+      userId: stat.userId,
+      nickname: stat.nickname || `Player_${stat.userId}`,
+      avatarUrl: stat.avatarUrl || null,
+      totalWinnings: lobbyWinnings + tournamentPrizes,
+      lobbyWinnings,
+      tournamentPrizes,
+      lobbyStats: {
+        matches: stat.lobbyStats?.totalMatches || 0,
+        wins: stat.lobbyStats?.wins || 0,
+        winRate: stat.lobbyStats?.winRate || 0
+      },
+      tournamentStats: {
+        entered: stat.tournamentStats?.tournamentsEntered || 0,
+        won: stat.tournamentStats?.tournamentsWon || 0,
+        top3: stat.tournamentStats?.top3Finishes || 0
+      }
+    };
+  }
+
+  /** The two players above and the two below a rank, in the global order (one small query). */
+  async getAroundRank(rank) {
+    const offset = Math.max(0, rank - 3);
+    const stats = await UserQuizStats.findAll({
+      order: this.globalOrder(),
+      limit: 5,
+      offset
+    });
+    return stats.map((stat, index) => this.formatGlobalEntry(stat, offset + index + 1));
   }
 
   /**
-   * Get user's global rank
-   * 
+   * The global order, the same everywhere: most Morgan Points first, then the
+   * player who joined first. The tie-break gives every player one exact place,
+   * so their rank, the main list and the players around them always agree.
+   */
+  globalOrder() {
+    const { literal } = require('sequelize');
+    return [[literal(GLOBAL_TOTAL), 'DESC'], ['userId', 'ASC']];
+  }
+
+  /**
+   * Get user's global rank: their exact place in globalOrder (1-indexed),
+   * or null when they have no quiz stats.
+   *
    * @param {number} userId - User ID
-   * @returns {Promise<number>} - User's rank (1-indexed)
+   * @returns {Promise<number|null>}
    */
   async getUserRank(userId) {
-    const userStats = await UserQuizStats.findOne({
-      where: { userId }
-    });
-
-    if (!userStats) {
-      return null;
-    }
-
-    const userTotalWinnings = 
-      parseFloat(userStats.lobbyStats?.totalWinnings || 0) +
-      parseFloat(userStats.tournamentStats?.totalPrizeMoney || 0);
-
-    // Count how many users have higher total winnings
-    const higherRanked = await UserQuizStats.count({
-      where: require('sequelize').literal(
-        `((lobby_stats->>'totalWinnings')::numeric + (tournament_stats->>'totalPrizeMoney')::numeric) > ${userTotalWinnings}`
-      )
-    });
-
-    return higherRanked + 1;
+    const id = Number(userId);
+    if (!Number.isInteger(id)) return null;
+    const [row] = await UserQuizStats.sequelize.query(
+      `SELECT (SELECT COUNT(*) FROM user_quiz_stats o
+                 WHERE ${GLOBAL_TOTAL.replace(/lobby_stats|tournament_stats/g, 'o.$&')} > ${GLOBAL_TOTAL.replace(/lobby_stats|tournament_stats/g, 'me.$&')}
+                    OR (${GLOBAL_TOTAL.replace(/lobby_stats|tournament_stats/g, 'o.$&')} = ${GLOBAL_TOTAL.replace(/lobby_stats|tournament_stats/g, 'me.$&')} AND o.user_id < me.user_id)
+               ) + 1 AS place
+         FROM user_quiz_stats me WHERE me.user_id = :id`,
+      { replacements: { id }, type: UserQuizStats.sequelize.QueryTypes.SELECT }
+    );
+    return row ? Number(row.place) : null;
   }
 
   /**

@@ -21,7 +21,8 @@ const knowledge = require('../knowledge');
  */
 
 const KNOWLEDGE_WAIT_MS = 2500; // fits inside the challenge intro, so the plan is ready before question 1
-const PLAYER_GONE_MS = 90 * 1000; // no answer from the player for this long: they left
+const PLAYER_GONE_MS = 60 * 1000; // no answer from the player for this long: they left
+const AI_STALL_MS = 45 * 1000; // the player has finished and the AI still hasn't, this long after: close the game as it stands
 const GAME_MAX_MS = 15 * 60 * 1000; // a normal game takes about 2 to 3 minutes
 const PLAYER_REFRESH_MS = 3000; // while waiting for the player, also read their answers from the database
 const RETRY_MS = 1000;
@@ -141,7 +142,12 @@ class MatchActor {
     // The player has finished and is waiting on the results: catch up, same score.
     // In turns there is nothing to catch up on, and the last answer is watched like the rest.
     const playerDone = this.humanAnsweredAt.length >= this.plan.steps.length;
-    const due = this.takesTurns ? turnAnswer(timing) : playerDone ? catchUpAnswer(timing) : answerDueAt(timing);
+    // In turns the AI is only ever on the player's current question. If it fell
+    // behind (a slow moment, a restart), it plays the missed ones at once, then
+    // takes the current one as a normal turn the player watches.
+    const behind = this.humanAnsweredAt.length - this.botAnswered;
+    const catchUp = this.takesTurns ? behind > 1 : playerDone;
+    const due = catchUp ? catchUpAnswer(timing) : this.takesTurns ? turnAnswer(timing) : answerDueAt(timing);
     this.due = due;
     if (due.dueAt === undefined) return; // the player's turn: scheduled again when they answer
     this.timer = setTimeout(() => this.fire(), Math.max(0, due.dueAt - Date.now()));
@@ -202,18 +208,25 @@ class MatchActor {
    * games in one query (undefined when it wasn't read this time).
    */
   async tick(now = Date.now(), matchStatus) {
-    if (!this.loaded || this.finished || this.busy) return;
+    if (!this.loaded || this.finished || this.closing) return;
 
     // Forfeits end a game without telling the AI.
     if (matchStatus !== undefined && matchStatus !== 'active') return this.finish(matchStatus || 'missing');
 
     const total = this.plan?.steps.length || 0;
     const playerDone = this.humanAnsweredAt.length >= total;
-    if (!playerDone) {
-      const lastSeen = Math.max(this.startedAt + INTRO_MS, ...this.humanAnsweredAt.filter(Number.isFinite));
+    const lastSeen = Math.max(this.startedAt + INTRO_MS, ...this.humanAnsweredAt.filter(Number.isFinite));
+
+    // Checked even while an answer is being sent, so a stuck answer can't keep the game open.
+    if (playerDone) {
+      // The player is on the results screen waiting for the AI: never leave them there.
+      if (!this.done && now - lastSeen > AI_STALL_MS) return this.closeAsIs('ai_stalled');
+      if (now - this.startedAt > GAME_MAX_MS) return this.closeAsIs('too_long');
+    } else {
       if (now - lastSeen > PLAYER_GONE_MS) return this.endForPlayer('player_left', this.humanUserId);
       if (now - this.startedAt > GAME_MAX_MS) return this.endForPlayer('too_long', this.humanUserId);
     }
+    if (this.busy) return;
 
     // Answers recorded on another server don't reach this one as events.
     if (this.due?.waitingForPlayer && now - this.lastPlayerRefresh >= PLAYER_REFRESH_MS) {
@@ -235,6 +248,26 @@ class MatchActor {
         return; // tried again on the next tick
       }
     }
+    await this.finish(reason);
+  }
+
+  /**
+   * Ends the game with the scores as they stand (the AI couldn't finish its side).
+   * Nothing is at stake in an AI game, so this only settles the result.
+   */
+  async closeAsIs(reason) {
+    if (this.closing) return;
+    this.closing = true;
+    try {
+      await lobbyService.endMatch(this.matchId);
+    } catch (error) {
+      if (!/not active|not found/i.test(String(error.message))) {
+        console.error(`[QuizBots] Couldn't settle ${this.matchId} (${reason}):`, error.message);
+        this.closing = false; // tried again on the next tick
+        return;
+      }
+    }
+    console.warn(`[QuizBots] Settled ${this.matchId} as it stood (${reason}).`);
     await this.finish(reason);
   }
 
@@ -264,4 +297,4 @@ class MatchActor {
   }
 }
 
-module.exports = { MatchActor, PLAYER_GONE_MS, GAME_MAX_MS };
+module.exports = { MatchActor, PLAYER_GONE_MS, GAME_MAX_MS, AI_STALL_MS };
