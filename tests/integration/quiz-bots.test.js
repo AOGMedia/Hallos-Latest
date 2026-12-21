@@ -100,11 +100,6 @@ describe('AI players', () => {
     expect(game.questions[0]).not.toHaveProperty('correctAnswer');
     expect(game.opponent).toMatchObject({ key: 'kemi', isBot: true });
 
-    // A second game can't start while this one is on.
-    const again = await api('POST', '/api/quiz/ai/matches', { token: player.token, body: { opponent: 'zara', categoryId: category.id } });
-    expect(again.status).toBe(409);
-    expect(again.body.code).toBe('IN_MATCH');
-
     // The summary isn't available until the game is over.
     const early = await api('GET', `/api/quiz/ai/matches/${game.matchId}/summary`, { token: player.token });
     expect(early.status).toBe(409);
@@ -190,6 +185,40 @@ describe('a game played in turns', () => {
     }
     const left = await api('POST', `/api/quiz/lobby/match/${game.matchId}/forfeit`, { token: player.token });
     expect(left.status).toBe(200);
+  });
+});
+
+describe('starting again', () => {
+  test('a new AI game closes the one the player left behind', async () => {
+    const first = await api('POST', '/api/quiz/ai/matches', { token: player.token, body: { opponent: 'kemi', categoryId: category.id, turns: true } });
+    expect(first.status).toBe(201);
+    const second = await api('POST', '/api/quiz/ai/matches', { token: player.token, body: { opponent: 'zara', categoryId: category.id, turns: true } });
+    expect(second.status).toBe(201);
+    const old = (await query('SELECT status, winner_id FROM quiz_matches WHERE id = $1', [first.body.data.matchId])).rows[0];
+    expect(old.status).toBe('completed');
+    expect(Number(old.winner_id)).toBe(first.body.data.opponent.userId); // they walked away from it
+    for (let i = 0; i < 20; i++) {
+      const bot = (await query('SELECT status FROM quiz_bot_matches WHERE match_id = $1', [first.body.data.matchId])).rows[0];
+      if (bot.status === 'ended') break;
+      await sleep(500);
+    }
+    expect((await query('SELECT status FROM quiz_bot_matches WHERE match_id = $1', [first.body.data.matchId])).rows[0].status).toBe('ended');
+    const now = (await query('SELECT status FROM quiz_matches WHERE id = $1', [second.body.data.matchId])).rows[0];
+    expect(now.status).toBe('active');
+    await api('POST', `/api/quiz/lobby/match/${second.body.data.matchId}/forfeit`, { token: player.token });
+  });
+
+  test('a challenge with a person still comes first', async () => {
+    const { rows: [pending] } = await query(
+      `INSERT INTO quiz_matches (id, match_type, category_id, participants, questions, question_start_times, status, escrow_amount, challenger_id, expires_at, created_at, updated_at)
+       VALUES (gen_random_uuid(), 'lobby', $1, $2, '[]', '{}', 'pending', 0, $3, NOW() + interval '1 minute', NOW(), NOW()) RETURNING id`,
+      [category.id, JSON.stringify([{ userId: player.id, wagerAmount: 0, status: 'active', score: 0, answers: [] }]), player.id]
+    );
+    const start = await api('POST', '/api/quiz/ai/matches', { token: player.token, body: { opponent: 'zara', categoryId: category.id } });
+    expect(start.status).toBe(409);
+    expect(start.body.code).toBe('IN_MATCH');
+    expect((await query('SELECT status FROM quiz_matches WHERE id = $1', [pending.id])).rows[0].status).toBe('pending');
+    await query("UPDATE quiz_matches SET status = 'cancelled' WHERE id = $1", [pending.id]);
   });
 });
 

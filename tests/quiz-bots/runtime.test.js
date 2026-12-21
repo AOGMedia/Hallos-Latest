@@ -19,6 +19,8 @@ function resetWorld() {
   world.answers = [];
   world.forfeits = [];
   world.submitCalls = 0;
+  world.hangBot = false;
+  world.settled = false;
 }
 
 jest.mock('../../config/db', () => ({
@@ -63,6 +65,7 @@ jest.mock('../../services/lobbyService', () => ({
   isAiTurnMatch: (match) => (match.participants || []).some((p) => p.isBot && p.turns),
   submitAnswer: jest.fn(async (matchId, userId, questionId, option, clientTimestamp, { answerSeconds } = {}) => {
     world.submitCalls++;
+    if (world.hangBot && userId === BOT) return new Promise(() => {}); // an answer that never comes back
     if (world.match.status !== 'active') throw new Error('Match is not active');
     if (world.answers.some((a) => a.userId === userId && a.questionId === questionId)) throw new Error('Question already answered');
     world.answers.push({ userId, questionId, option, serverTimestamp: Date.now(), answerSeconds });
@@ -72,6 +75,12 @@ jest.mock('../../services/lobbyService', () => ({
       // What lobbyService.endMatch sends each player (the AI gets it as a server-side player).
       setTimeout(() => world.sendToBot?.('match_ended', { player1UserId: HUMAN, player2UserId: BOT }), 0);
     }
+    return { success: true };
+  }),
+  endMatch: jest.fn(async () => {
+    if (world.match.status !== 'active') throw new Error('Match is not active');
+    world.match.status = 'completed';
+    world.settled = true;
     return { success: true };
   }),
   forfeitMatch: jest.fn(async (matchId, loserId) => {
@@ -149,6 +158,43 @@ describe('a game played in turns', () => {
     await runner.sweep();
     await jest.advanceTimersByTimeAsync(100);
     expect(botAnswers()).toHaveLength(1);
+  });
+
+  test('an AI that fell behind plays the missed questions at once, then takes the current turn', async () => {
+    await runner.adopt(MATCH);
+    await jest.advanceTimersByTimeAsync(TURN_INTRO_MS);
+    world.hangBot = true; // a slow moment: the AI's answers don't go through
+    await playerAnswers();
+    await playerAnswers();
+    await playerAnswers();
+    world.hangBot = false;
+    // The stuck answer is dropped by a restart; the new server picks the game up.
+    runner.stopAll();
+    jest.isolateModules(() => {
+      runner = require('../../modules/quizBots/runtime/runner');
+    });
+    await jest.advanceTimersByTimeAsync(21000);
+    await runner.sweep();
+    await jest.advanceTimersByTimeAsync(1000);
+    expect(botAnswers()).toHaveLength(2); // the two missed ones, straight away
+    const { TURN_CLOCK_MS } = require('../../modules/quizBots/brain/pacing');
+    await jest.advanceTimersByTimeAsync(TURN_CLOCK_MS);
+    expect(botAnswers()).toHaveLength(3); // the current one, inside its clock
+  });
+
+  test('a player left waiting on the results is never stuck: the game is settled as it stands', async () => {
+    await runner.adopt(MATCH);
+    await jest.advanceTimersByTimeAsync(TURN_INTRO_MS);
+    world.hangBot = true;
+    for (let i = 0; i < 10; i++) await playerAnswers();
+    for (let t = 0; t < 60000; t += 3000) {
+      await jest.advanceTimersByTimeAsync(3000);
+      await runner.sweep();
+    }
+    expect(world.settled).toBe(true);
+    expect(world.match.status).toBe('completed');
+    expect(world.forfeits).toEqual([]); // the player didn't leave: nobody forfeits
+    expect(world.botRow).toMatchObject({ status: 'ended', end_reason: 'ai_stalled' });
   });
 
   test('a player who leaves on their turn still ends the game', async () => {

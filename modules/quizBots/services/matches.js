@@ -62,8 +62,9 @@ async function limitsFor(humanId) {
   }
 }
 
-async function activeMatchOf(humanId, transaction) {
-  return QuizMatch.findOne({
+/** Every game or open challenge this person is in. */
+async function activeMatchesOf(humanId, transaction) {
+  return QuizMatch.findAll({
     where: {
       status: { [Op.in]: ['active', 'pending'] },
       [Op.or]: [
@@ -72,8 +73,32 @@ async function activeMatchOf(humanId, transaction) {
       ],
     },
     attributes: ['id', 'status'],
+    limit: 5,
     transaction,
   });
+}
+
+/** The ids, among `matchIds`, that are this person's own AI games. */
+async function ownAiGames(humanId, matchIds, transaction) {
+  if (!matchIds.length) return new Set();
+  const [rows] = await sequelize.query(
+    'SELECT match_id FROM quiz_bot_matches WHERE human_user_id = :humanId AND match_id IN (:matchIds)',
+    { replacements: { humanId, matchIds }, transaction }
+  );
+  return new Set(rows.map((r) => r.match_id));
+}
+
+/**
+ * Closes an AI game the person left behind, so asking for a new one just works.
+ * They walked away from it, so it ends as their forfeit; nothing is at stake
+ * and AI games don't count towards stats.
+ */
+async function closeLeftBehind(matchId, humanId) {
+  try {
+    await require('../../../services/lobbyService').forfeitMatch(matchId, humanId);
+  } catch (error) {
+    if (!/not active|not found/i.test(String(error.message))) throw error;
+  }
 }
 
 /**
@@ -109,8 +134,12 @@ async function startMatch(humanId, { opponentKey, categoryId, turns = false }) {
       replacements: { humanId }, transaction,
     });
 
-    const current = await activeMatchOf(humanId, transaction);
-    if (current) throw errors.inMatch(current.id);
+    // A game with a person, or an open challenge, still blocks. An AI game they
+    // left behind doesn't: it is closed below, once the new game is allowed.
+    const current = await activeMatchesOf(humanId, transaction);
+    const mine = await ownAiGames(humanId, current.filter((m) => m.status === 'active').map((m) => m.id), transaction);
+    const blocking = current.find((m) => !mine.has(m.id));
+    if (blocking) throw errors.inMatch(blocking.id);
 
     const perHour = Number(settings.setting('games_per_hour'));
     const usage = await hourlyUsage(humanId, transaction);
@@ -124,6 +153,8 @@ async function startMatch(humanId, { opponentKey, categoryId, turns = false }) {
       { transaction }
     );
     if (live >= Number(settings.setting('live_max'))) throw errors.busy();
+
+    for (const oldId of mine) await closeLeftBehind(oldId, humanId);
 
     const created = await QuizMatch.create({
       matchType: 'lobby',

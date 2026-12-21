@@ -93,12 +93,15 @@ function catchUpAnswer({ index, startedAt, lastBotAnswerAt, step }) {
 const TURN_INTRO_MS = 5000; // the challenge intro, with the app's hand-over into the game screen
 const TURN_REVEAL_MS = 3500; // long enough to read the right answer and what each side picked
 const TURN_THINK_MIN_MS = 1500;
-const TURN_THINK_MAX_MS = 6500;
+// The AI's turn has its own short clock (the app counts it down), so the player
+// is never left watching a long silence. A pick lands before the clock ends;
+// running out of time is the clock reaching zero.
+const TURN_CLOCK_MS = 5000;
+const TURN_THINK_MAX_MS = 4600;
 
-// Running out of time takes the full clock, like a person's: the time shown is the time it took.
 const turnThinkMs = (step) => (step.option === 'timeout'
-  ? QUESTION_MS
-  : Math.min(TURN_THINK_MAX_MS, Math.max(TURN_THINK_MIN_MS, 600 + (step.thinkMs || 0) * 0.7)));
+  ? TURN_CLOCK_MS
+  : Math.min(TURN_THINK_MAX_MS, Math.max(TURN_THINK_MIN_MS, 600 + (step.thinkMs || 0) * 0.55)));
 
 function turnAnswer({ index, lastBotAnswerAt, humanAnsweredAt = [], step }) {
   const answeredAt = humanAnsweredAt[index];
@@ -119,7 +122,7 @@ function turnStartedAt({ startedAt, latest, questionId }) {
 }
 
 module.exports = {
-  turnAnswer, turnStartedAt, TURN_INTRO_MS, TURN_REVEAL_MS, TURN_THINK_MIN_MS, TURN_THINK_MAX_MS,
+  turnAnswer, turnStartedAt, TURN_INTRO_MS, TURN_REVEAL_MS, TURN_THINK_MIN_MS, TURN_THINK_MAX_MS, TURN_CLOCK_MS,
   answerDueAt, catchUpAnswer, reportedSeconds,
   INTRO_MS, REVEAL_MS, QUESTION_MS, CLOCK_CAP_MS, MIN_REACTION_MS, CATCH_UP_GAP_MS,
 };

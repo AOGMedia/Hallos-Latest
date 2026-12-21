@@ -118,10 +118,18 @@ function onServerPlayerEvent(botUserId, event, payload) {
   if (event === 'opponent_progress') {
     const matchId = byHuman.get(Number(payload.userId));
     const actor = matchId && actors.get(matchId);
-    if (actor && actor.botUserId === Number(botUserId)) actor.onPlayerAnswered(Number(payload.answersCount));
+    // Only this game's questions: progress from another game is never taken for this one.
+    const ours = !payload.questionId || !actor?.questionIds || actor.questionIds.includes(payload.questionId);
+    if (actor && ours && actor.botUserId === Number(botUserId)) actor.onPlayerAnswered(Number(payload.answersCount));
     return;
   }
   if (event === 'match_ended') {
+    // Newer servers say which game ended; never end a different game of the same player.
+    if (payload.matchId) {
+      const actor = actors.get(payload.matchId);
+      if (actor && actor.botUserId === Number(botUserId)) actor.onEnded().catch(() => {});
+      return;
+    }
     for (const userId of [payload.player1UserId, payload.player2UserId]) {
       const matchId = byHuman.get(Number(userId));
       const actor = matchId && actors.get(matchId);

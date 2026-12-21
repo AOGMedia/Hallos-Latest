@@ -29,6 +29,7 @@ const { Op } = require('sequelize');
 const QuizInvite = require('../models/QuizInvite');
 const QuizInviteClaim = require('../models/QuizInviteClaim');
 const QuizCategory = require('../models/QuizCategory');
+const QuizMatch = require('../models/QuizMatch');
 const UserQuizStats = require('../models/UserQuizStats');
 const User = require('../models/User');
 const activeUserTracker = require('./activeUserTracker');
@@ -76,7 +77,7 @@ class QuizInviteService {
   buildWhatsAppShareUrl(inviterName, inviteUrl) {
     const message =
       `🎮 *${inviterName}* is challenging you to a quiz on Hallos!\n\n` +
-      `Test your knowledge, win Chuta coins, and have fun.\n\n` +
+      `Answer faster, win Morgan Points, and have fun.\n\n` +
       `Join now 👉 ${inviteUrl}`;
     return `https://wa.me/?text=${encodeURIComponent(message)}`;
   }
@@ -84,7 +85,7 @@ class QuizInviteService {
   buildSmsContent(inviterName, inviteUrl) {
     const smsBody =
       `${inviterName} is challenging you to a quiz on Hallos! ` +
-      `Win Chuta coins and have fun. Join now: ${inviteUrl}`;
+      `Win Morgan Points and have fun. Join now: ${inviteUrl}`;
     const smsUri = `sms:?body=${encodeURIComponent(smsBody)}`;
     return { smsUri, smsBody };
   }
@@ -160,7 +161,7 @@ class QuizInviteService {
     if (amount > 0) {
       const balanceCheck = await quizWalletService.verifyBalance(inviterUserId, amount);
       if (!balanceCheck.sufficient) {
-        throw new Error(`Insufficient balance to offer a ${amount} Chuta wager. You have ${balanceCheck.currentBalance} Chuta.`);
+        throw new Error(`Insufficient balance to offer ${amount} MP. You have ${balanceCheck.currentBalance} MP.`);
       }
     }
 
@@ -431,6 +432,22 @@ class QuizInviteService {
       return { matched: false, reason: 'inviter_offline' };
     }
 
+    // Already playing (or waiting on another challenge): a second game would take
+    // their points for something they can't join. They're told instead.
+    const inviterMatch = await QuizMatch.findOne({
+      where: {
+        [Op.or]: [
+          { status: 'active' },
+          { status: 'pending', expiresAt: { [Op.gt]: new Date() } }
+        ],
+        participants: { [Op.contains]: [{ userId: invite.inviterUserId }] }
+      },
+      attributes: ['id']
+    });
+    if (inviterMatch) {
+      return { matched: false, reason: 'inviter_busy' };
+    }
+
     const inviteeProfile = await UserQuizStats.findOne({ where: { userId: inviteeUserId }, attributes: ['userId'] });
     if (!inviteeProfile) {
       return { matched: false, reason: 'invitee_not_registered_for_quiz' };
@@ -472,8 +489,9 @@ class QuizInviteService {
     ]);
 
     const friendName = inviteeStats?.nickname || inviteeUser?.firstname || 'Your friend';
+    // Opening your own invite while its game is on takes you into that game.
     const ctaUrl = matchAttempt.matched
-      ? `${this._quizAppBase()}/match/${matchAttempt.matchId}`
+      ? this.buildInviteUrl(invite.token)
       : this._quizAppBase();
 
     let notified = false;

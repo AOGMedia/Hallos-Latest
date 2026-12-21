@@ -32,7 +32,10 @@ class QuizWalletService {
    * @returns {number} - Amount in Chuta
    */
   usdToChuta(usd) {
-    return Math.floor(usd * QuizWalletService.CHUTA_PER_USD);
+    // Decimals are not exact in JavaScript: 113 MP paid in naira arrives here as
+    // 112.99999999999999, and a plain floor would give the buyer 112. The tiny
+    // allowance absorbs that error only; a genuine part of a point still rounds down.
+    return Math.floor(usd * QuizWalletService.CHUTA_PER_USD + 1e-6);
   }
 
   /**
@@ -220,14 +223,19 @@ class QuizWalletService {
 
     // Use database transaction for atomicity
     const result = await sequelize.transaction(async (t) => {
-      // 1. Debit platform wallet
+      // Same order of locks as withdrawFunds, so the two can't block each other.
+      await this.lockUserWallet(userId, t);
+
+      // 1. Debit platform wallet, in this same transaction: a failure in either
+      // step undoes both.
       await platformWalletService.debitWallet({
         userId,
         currency,
         amount,
         reference: `quiz_purchase_${Date.now()}`,
         description: `Transfer to quiz wallet: ${chutaAmount} Chuta`,
-        metadata: { type: 'quiz_purchase', chutaAmount }
+        metadata: { type: 'quiz_purchase', chutaAmount },
+        transaction: t
       });
 
       // 2. Credit quiz wallet
@@ -310,7 +318,19 @@ class QuizWalletService {
         throw new Error('Insufficient balance');
       }
 
-      // 1. Debit quiz wallet
+      // 1. Credit platform wallet. In the same transaction, and first: a failure
+      // in either step undoes both.
+      await platformWalletService.creditWallet({
+        userId,
+        currency: targetCurrency,
+        amount: targetAmount,
+        reference: `quiz_withdrawal_${Date.now()}`,
+        description: `Withdrawal from quiz wallet: ${chutaAmount} Chuta`,
+        metadata: { type: 'quiz_withdrawal', chutaAmount, feeAmount },
+        transaction: t
+      });
+
+      // 2. Debit quiz wallet
       const transaction = await this.recordTransaction(
         userId,
         'withdrawal',
@@ -326,16 +346,6 @@ class QuizWalletService {
         },
         t
       );
-
-      // 2. Credit platform wallet
-      await platformWalletService.creditWallet({
-        userId,
-        currency: targetCurrency,
-        amount: targetAmount,
-        reference: `quiz_withdrawal_${Date.now()}`,
-        description: `Withdrawal from quiz wallet: ${chutaAmount} Chuta`,
-        metadata: { type: 'quiz_withdrawal', chutaAmount, feeAmount }
-      });
 
       return {
         success: true,

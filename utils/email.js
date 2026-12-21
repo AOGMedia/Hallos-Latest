@@ -1600,7 +1600,7 @@ exports.sendQuizInviteEmail = async (to, inviterName, inviteUrl) => {
 
         <p style="font-size: 16px; line-height: 1.8; color: #555;">
           <strong>${inviterName}</strong> just invited you to join them for a live quiz challenge on
-          <strong>hallos</strong> — test your knowledge, compete for Chuta coins, and have fun!
+          <strong>hallos</strong>. Test your knowledge, win Morgan Points, and have fun!
         </p>
 
         <div style="text-align: center; margin: 35px 0;">
@@ -1644,9 +1644,9 @@ exports.sendQuizInviteEmail = async (to, inviterName, inviteUrl) => {
  * @param {boolean} matched - Whether a match was already auto-created for them
  */
 exports.sendQuizFriendJoinedEmail = async (to, inviterFirstName, friendName, ctaUrl, matched) => {
-  const heading = matched ? "🎮 You're being matched right now!" : '🎉 Your friend just joined!';
+  const heading = matched ? "🎮 Your game has started!" : '🎉 Your friend just joined!';
   const body = matched
-    ? `<strong>${friendName}</strong> just joined hallos through your invite, and we've matched you up for a quiz right now — jump in before your session expires!`
+    ? `<strong>${friendName}</strong> accepted your invite and your game has started. Join now, they're waiting for you!`
     : `<strong>${friendName}</strong> just joined hallos through your invite. Head back to the quiz lobby to challenge them directly!`;
   const ctaLabel = matched ? 'Join the Match' : 'Challenge Them Now';
 
@@ -1682,7 +1682,7 @@ exports.sendQuizFriendJoinedEmail = async (to, inviterFirstName, friendName, cta
     from: `"hallos Quiz" <${process.env.EMAIL_USER}>`,
     to,
     subject: matched
-      ? `${friendName} joined and you've been matched! 🎮`
+      ? `${friendName} accepted, your game has started! 🎮`
       : `${friendName} just joined hallos via your invite! 🎉`,
     html,
   });

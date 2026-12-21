@@ -8,6 +8,7 @@ const QuizMatch = require('../models/QuizMatch');
 const UserQuizStats = require('../models/UserQuizStats');
 const questionService = require('./questionService');
 const quizWalletService = require('./quizWalletService');
+const answerTime = require('./answerTime');
 
 const SHARED_QUESTION_FORMATS = ['classic', 'speed_run', 'battle_royale'];
 const QUESTIONS_PER_ROUND = 10;
@@ -21,6 +22,8 @@ const QUESTION_TIME_LIMIT_SEC = 10;
 const ANSWER_REVEAL_SEC = 1.5;
 const LATENCY_GRACE_SEC = 2;
 const MAX_ANSWER_ELAPSED_SEC = QUESTION_TIME_LIMIT_SEC + ANSWER_REVEAL_SEC + LATENCY_GRACE_SEC;
+// Time to see how the round went before the next one starts.
+const ROUND_BREAK_MS = 8 * 1000;
 const ROUND_MAX_DURATION_MS = (QUESTIONS_PER_ROUND * MAX_ANSWER_ELAPSED_SEC + 30) * 1000;
 
 // Knockout matches have no accept/decline step and no per-participant expiry,
@@ -112,7 +115,7 @@ function shuffle(array) {
  * - Prize distribution
  * 
  * Supported Formats:
- * - Speed Run: Fastest correct completion
+ * - Speed Run: Highest score, faster player on a tie
  * - Classic: Highest score, time tie-breaker
  * - Knockout: Bracket elimination
  * - Battle Royale: Bottom 25% eliminated each round
@@ -1054,7 +1057,9 @@ class TournamentService {
       round.participants = updatedEntries;
       round.changed('participants', true);
       round.changed('eliminatedUsers', true);
-      await round.update({ status: 'completed', completedAt: new Date() }, { transaction: t });
+      // save(), not update(): update() writes only the fields it is given, which dropped the scores and places set above.
+      Object.assign(round, { status: 'completed', completedAt: new Date() });
+      await round.save({ transaction: t });
     });
 
     const finishedRound = await QuizTournamentRound.findOne({
@@ -1118,7 +1123,7 @@ class TournamentService {
    * Submit an answer for a shared-question-set tournament round.
    * Mirrors lobbyService.submitAnswer's locking/timing/scoring pattern.
    */
-  async submitAnswer(tournamentId, roundNumber, userId, questionId, answerId, clientTimestamp) {
+  async submitAnswer(tournamentId, roundNumber, userId, questionId, answerId, clientTimestamp, { answerSeconds } = {}) {
     // Fetched before opening the transaction below, deliberately: this is a
     // read of quiz_questions, unrelated to the round row the transaction is
     // about to lock. At scale (many hundreds of participants answering the
@@ -1176,12 +1181,14 @@ class TournamentService {
 
       const clientTimeInt = Math.floor(Number(clientTimestamp));
       const latency = serverTime - clientTimeInt;
-      // Clamped at both ends: a skewed client clock or a reconnect flush must
-      // not yield a negative time, nor one longer than the question was open.
-      const adjustedTime = Math.min(
-        Math.max(elapsed - (latency / 1000), 0),
-        QUESTION_TIME_LIMIT_SEC
-      );
+      // How long they really took. The last answer stays on screen for a moment
+      // before the next question shows, and that moment isn't theirs to pay for.
+      const adjustedTime = answerTime.answerSeconds({
+        timedOut: finalAnswerId.toLowerCase() === 'timeout',
+        claimed: Number(answerSeconds) || 0,
+        measured: elapsed - (priorAnswer ? ANSWER_REVEAL_SEC : 0),
+        slack: priorAnswer ? 0 : answerTime.FIRST_QUESTION_SLACK
+      });
 
       const isCorrect = (finalAnswerId.toLowerCase() !== 'timeout') && (question.correctAnswer === finalAnswerId.toLowerCase());
       const lobbyService = require('./lobbyService');
@@ -1209,8 +1216,10 @@ class TournamentService {
         await round.save({ transaction: t });
       }
 
-      const activeEntries = round.participants.filter(p => !p.bye);
-      const allDone = activeEntries.length > 0 && activeEntries.every(p => (p.answers?.length || 0) >= round.questions.length);
+      // Only a player's last answer can end the round, so the other answers
+      // don't pay for the check while they hold the lock.
+      const finished = (entry?.answers?.length || 0) >= round.questions.length;
+      const allDone = finished && await this._isRoundDone(round, t);
 
       return { isCorrect, correctAnswer: question.correctAnswer, pointsEarned, adjustedTime, allDone };
     });
@@ -1255,6 +1264,23 @@ class TournamentService {
     return entries;
   }
 
+  /**
+   * Has everyone who is still in the tournament answered everything? People who
+   * left never will, so waiting for them would hold the round (and the prizes)
+   * open for good. Call it with the round's row locked.
+   */
+  async _isRoundDone(round, transaction) {
+    const waitingFor = round.participants
+      .filter(p => !p.bye && (p.answers?.length || 0) < round.questions.length)
+      .map(p => p.userId);
+    if (waitingFor.length === 0) return true;
+    const stillIn = await QuizTournamentParticipant.count({
+      where: { tournamentId: round.tournamentId, userId: { [Op.in]: waitingFor }, status: 'active' },
+      transaction
+    });
+    return stillIn === 0;
+  }
+
   async _completeSharedQuestionRound(tournamentId, roundNumber) {
     const tournament = await QuizTournament.findByPk(tournamentId);
     if (!tournament) return;
@@ -1283,7 +1309,9 @@ class TournamentService {
       }
       this._assignRoundRanks(round.participants);
       round.changed('participants', true);
-      await round.update({ status: 'completed', completedAt: new Date() }, { transaction: t });
+      // save(), not update(): update() writes only the fields it is given, which dropped the scores and places set above.
+      Object.assign(round, { status: 'completed', completedAt: new Date() });
+      await round.save({ transaction: t });
       return false;
     });
 
@@ -1321,7 +1349,8 @@ class TournamentService {
     try {
       require('./websocketManager').broadcastRoundEnded(tournamentId, {
         roundNumber,
-        results: round.participants
+        results: round.participants,
+        nextRoundInMs: roundNumber < tournament.totalRounds ? ROUND_BREAK_MS : null
       });
     } catch (e) {
       console.error('[TournamentService] broadcastRoundEnded failed:', e.message);
@@ -1381,13 +1410,22 @@ class TournamentService {
   /**
    * Shared tail-end for every round-completion path: bump tournament
    * currentRound + mark non-qualifiers eliminated (via advanceToNextRound),
-   * then either move on to the next round or finalize the tournament.
+   * then either move on to the next round (after a short break) or finalize
+   * the tournament.
    */
   async _finishRoundAndContinue(tournament, roundNumber, getQualifyingUserIds) {
     const qualifyingUserIds = await getQualifyingUserIds(tournament.id, roundNumber);
 
     if (roundNumber < tournament.totalRounds) {
       await this.advanceToNextRound(tournament.id, roundNumber, qualifyingUserIds);
+    } else if (tournament.format === 'knockout') {
+      // The final decides the champion, not points added up over the bracket: a
+      // finalist who had a free pass played one match fewer. No announcement
+      // here, as both finalists are told their place as the prizes go out.
+      await QuizTournamentParticipant.update(
+        { status: 'eliminated', eliminatedAt: new Date() },
+        { where: { tournamentId: tournament.id, userId: { [Op.notIn]: qualifyingUserIds }, status: 'active' } }
+      );
     }
 
     const remainingActive = await QuizTournamentParticipant.count({
@@ -1398,8 +1436,22 @@ class TournamentService {
     if (isFinalRound || remainingActive <= 1) {
       await this.distributePrizes(tournament.id);
     } else {
-      await this.executeRound(tournament.id, roundNumber + 1);
+      // If the server restarts during the break, sweepStuckTournamentStarts picks it up.
+      setTimeout(() => {
+        this._startNextRound(tournament.id, roundNumber + 1).catch(err => {
+          console.error(`[TournamentService] Starting round ${roundNumber + 1} failed:`, err.message);
+        });
+      }, ROUND_BREAK_MS);
     }
+  }
+
+  /** Starts a round after the break, unless people left during it and there is nobody to play. */
+  async _startNextRound(tournamentId, roundNumber) {
+    const tournament = await QuizTournament.findByPk(tournamentId);
+    if (!tournament || tournament.status !== 'in_progress') return;
+    const stillIn = await QuizTournamentParticipant.count({ where: { tournamentId, status: 'active' } });
+    if (stillIn <= 1) await this.distributePrizes(tournamentId);
+    else await this.executeRound(tournamentId, roundNumber);
   }
 
   /**
@@ -1475,33 +1527,27 @@ class TournamentService {
    * elimination formats — how far you survived (currentRound) outranks raw
    * score, exactly matching standard bracket 3rd-place resolution (the
    * longer-surviving eliminee places above one knocked out earlier).
-   * Speed_run ranks "fastest correct completion": only participants who
-   * scored anything qualify for time-based ranking at all; zero-score
-   * participants (nothing answered correctly) rank last regardless of time.
-   * Classic ranks by total score, time as tiebreak.
+   * Classic and speed_run rank by total score, time as tiebreak. Speed already
+   * counts in the score (the quick-answer bonus). Ranking speed_run on time
+   * alone let someone who tapped at random beat everyone who read the question,
+   * because averageTime covers wrong answers too.
+   *
+   * Someone who is out places below those still in at the same point, whatever
+   * they had scored by then: they left, or lost the knockout final.
    */
   _rankParticipants(format, participants) {
+    const out = (p) => (p.status === 'eliminated' ? 1 : 0);
     if (format === 'knockout' || format === 'battle_royale') {
       return [...participants].sort((a, b) => {
         if (b.currentRound !== a.currentRound) return b.currentRound - a.currentRound;
+        if (out(a) !== out(b)) return out(a) - out(b);
         return (b.totalScore || 0) - (a.totalScore || 0);
       });
     }
 
-    if (format === 'speed_run') {
-      const scored = participants.filter(p => (p.totalScore || 0) > 0);
-      const unscored = participants.filter(p => (p.totalScore || 0) <= 0);
-      scored.sort((a, b) => {
-        const timeA = a.averageTime == null ? Infinity : parseFloat(a.averageTime);
-        const timeB = b.averageTime == null ? Infinity : parseFloat(b.averageTime);
-        if (timeA !== timeB) return timeA - timeB;
-        return (b.totalScore || 0) - (a.totalScore || 0);
-      });
-      return [...scored, ...unscored];
-    }
-
-    // classic
+    // classic, speed_run
     return [...participants].sort((a, b) => {
+      if (out(a) !== out(b)) return out(a) - out(b);
       if ((b.totalScore || 0) !== (a.totalScore || 0)) return (b.totalScore || 0) - (a.totalScore || 0);
       const timeA = a.averageTime == null ? Infinity : parseFloat(a.averageTime);
       const timeB = b.averageTime == null ? Infinity : parseFloat(b.averageTime);
@@ -1549,22 +1595,20 @@ class TournamentService {
         }
       }
     } else {
-      const round = await QuizTournamentRound.findOne({
-        where: { tournamentId, roundNumber: tournament.currentRound + 1, status: 'active' }
+      // Theirs may have been the only answers still missing. Read under the same
+      // lock submitAnswer takes, so whichever of the two comes last sees the other.
+      const doneRound = await sequelize.transaction(async (t) => {
+        const round = await QuizTournamentRound.findOne({
+          where: { tournamentId, status: 'active' },
+          lock: t.LOCK.UPDATE,
+          transaction: t
+        });
+        return round && await this._isRoundDone(round, t) ? round.roundNumber : null;
       });
-      if (round) {
-        const activeParticipants = await QuizTournamentParticipant.findAll({
-          where: { tournamentId, status: 'active' }
+      if (doneRound !== null) {
+        this._completeSharedQuestionRound(tournamentId, doneRound).catch(err => {
+          console.error('[TournamentService] _completeSharedQuestionRound after forfeit failed:', err.message);
         });
-        const stillUnfinished = activeParticipants.some(p => {
-          const entry = round.participants.find(rp => rp.userId === p.userId);
-          return !entry || (entry.answers?.length || 0) < round.questions.length;
-        });
-        if (activeParticipants.length === 0 || !stillUnfinished) {
-          this._completeSharedQuestionRound(tournamentId, round.roundNumber).catch(err => {
-            console.error('[TournamentService] _completeSharedQuestionRound after forfeit failed:', err.message);
-          });
-        }
       }
     }
 
@@ -1829,7 +1873,11 @@ class TournamentService {
     }
 
     const participants = await QuizTournamentParticipant.findAll({ where: { tournamentId } });
-    const rankedInstances = this._rankParticipants(tournament.format, participants);
+    // Once it is over, the places the prizes went by come first: finishing marks
+    // nearly everyone 'eliminated', so ranking again could disagree with them.
+    const place = (p) => p.placement ?? Number.MAX_SAFE_INTEGER;
+    const rankedInstances = this._rankParticipants(tournament.format, participants)
+      .sort((a, b) => place(a) - place(b));
 
     const statsRows = await UserQuizStats.findAll({
       where: { userId: rankedInstances.map(p => p.userId) },
@@ -1955,6 +2003,11 @@ class TournamentService {
             }
           }
         }
+        // Nobody left to answer for: every missing answer belongs to someone who left.
+        await round.reload();
+        if (round.status === 'active' && await this._isRoundDone(round)) {
+          await this._completeSharedQuestionRound(round.tournamentId, round.roundNumber);
+        }
         console.log(`[TournamentService] Swept stale round ${round.id} (tournament ${round.tournamentId}, round ${round.roundNumber})`);
       } catch (err) {
         console.error(`[TournamentService] sweepStaleRounds failed for round ${round.id}:`, err.message);
@@ -2047,11 +2100,23 @@ class TournamentService {
     const cutoff = new Date(Date.now() - STUCK_START_GRACE_MS);
     const stuck = await QuizTournament.findAll({
       where: { status: 'in_progress', updatedAt: { [Op.lt]: cutoff } },
-      include: [{ model: QuizTournamentRound, as: 'rounds', attributes: ['id'], required: false }]
+      include: [{ model: QuizTournamentRound, as: 'rounds', attributes: ['id', 'roundNumber', 'status'], required: false }]
     });
 
     for (const tournament of stuck) {
-      if (tournament.rounds && tournament.rounds.length > 0) continue; // has at least round 1 — healthy, just mid-round
+      const last = (tournament.rounds || []).reduce((a, r) => (!a || r.roundNumber > a.roundNumber ? r : a), null);
+      if (last) {
+        // Healthy and mid-round, unless the server went down during the break after `last`.
+        const missedBreak = last.status === 'completed'
+          && last.roundNumber < tournament.totalRounds
+          && tournament.currentRound === last.roundNumber + 1;
+        if (missedBreak) {
+          await this._startNextRound(tournament.id, last.roundNumber + 1).catch(err => {
+            console.error(`[TournamentService] Resuming tournament ${tournament.id} after a break failed:`, err.message);
+          });
+        }
+        continue;
+      }
 
       try {
         console.warn(`[TournamentService] Retrying stuck round-1 start for tournament ${tournament.id}`);
