@@ -148,10 +148,11 @@ class DatabaseTransactionService {
   }
 
   /**
-   * Execute an operation on a wallet account within a transaction
+   * Execute an operation on a wallet account within a transaction. Pass
+   * options.transaction to join the caller's, so both commit or neither does.
    */
   async executeWalletOperation(userId, currency, operation, options = {}) {
-    return this.executeWithTransaction(async (transaction) => {
+    const run = async (transaction) => {
       const WalletAccount = sequelize.models.WalletAccount;
       if (!WalletAccount) throw new Error('WalletAccount model not loaded');
 
@@ -166,7 +167,8 @@ class DatabaseTransactionService {
       }
 
       return operation(wallet, transaction);
-    });
+    };
+    return options.transaction ? run(options.transaction) : this.executeWithTransaction(run);
   }
 
   /**

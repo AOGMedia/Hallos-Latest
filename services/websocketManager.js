@@ -455,7 +455,8 @@ class WebSocketManager {
           userId,
           questionId,
           answerId,
-          clientTimestamp || Date.now()
+          clientTimestamp || Date.now(),
+          { answerSeconds: data.answerSeconds }
         );
 
         socket.emit('tournament_answer_recorded', {

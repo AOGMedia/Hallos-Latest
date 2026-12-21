@@ -667,14 +667,9 @@ class LobbyService {
          answerId = 'timeout'; // Force incorrect
       }
 
-      // Calculate latency and adjusted response time. Upper-clamped to the
-      // 10s question window (same clamp tournamentService.submitAnswer
-      // already applies) so a skewed client clock or a reconnect flush can't
-      // inflate the persisted responseTime — and by extension this player's
-      // stats — past what the question was actually open for.
+      // Latency, kept for the record.
       const clientTimeInt = Math.floor(Number(clientTimestamp));
       const latency = serverTime - clientTimeInt;
-      let adjustedTime = Math.min(Math.max(elapsed - (latency / 1000), 0), 10);
 
       // How long they really took, shown to both players and used to settle a tie.
       const claimed = Number.isFinite(Number(answerSeconds)) && answerSeconds != null
@@ -692,8 +687,8 @@ class LobbyService {
       // Speed points go by how long the player took to answer. The figure above
       // is really the gap before the question appeared: it gave the points to
       // every slow answer, and took them away on question 1 when a page opened
-      // slowly. Tournament matches keep their own rule.
-      if (match.matchType !== 'tournament') adjustedTime = answeredIn;
+      // slowly.
+      const adjustedTime = answeredIn;
 
       // Check if answer is correct
       const isCorrect = (answerId.toLowerCase() !== 'timeout') && (question.correctAnswer === answerId.toLowerCase());

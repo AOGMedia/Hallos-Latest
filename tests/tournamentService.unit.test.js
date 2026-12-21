@@ -75,6 +75,15 @@ describe('TournamentService._validateTournamentConfig', () => {
 });
 
 describe('TournamentService._rankParticipants', () => {
+  it.each(['classic', 'speed_run', 'battle_royale'])('%s: someone who left places below those who played on', (format) => {
+    const ranked = tournamentService._rankParticipants(format, [
+      { userId: 1, totalScore: 200, currentRound: 2, status: 'eliminated' },
+      { userId: 2, totalScore: 40, currentRound: 2, status: 'active' },
+      { userId: 3, totalScore: 90, currentRound: 2, status: 'active' }
+    ]);
+    expect(ranked.map(p => p.userId)).toEqual([3, 2, 1]);
+  });
+
   it('ranks classic by score desc, then average time asc', () => {
     const participants = [
       { userId: 1, totalScore: 40, averageTime: 5, currentRound: 0 },
@@ -96,23 +105,24 @@ describe('TournamentService._rankParticipants', () => {
     expect(ranked.map(p => p.userId)).toEqual([2, 3, 4, 1]);
   });
 
-  it('speed_run ranks scored participants by time asc, unscored participants always last', () => {
+  it('speed_run ranks by score, so tapping fast at random cannot win', () => {
     const participants = [
-      { userId: 1, totalScore: 0, averageTime: 1 },   // scored nothing — shouldn't win on raw speed
-      { userId: 2, totalScore: 30, averageTime: 8 },
-      { userId: 3, totalScore: 10, averageTime: 4 }
+      { userId: 1, totalScore: 0, averageTime: 0.4 },  // tapped at once, got nothing
+      { userId: 2, totalScore: 8, averageTime: 0.5 },  // tapped at random, one lucky answer
+      { userId: 3, totalScore: 74, averageTime: 4.1 }
     ];
     const ranked = tournamentService._rankParticipants('speed_run', participants);
     expect(ranked.map(p => p.userId)).toEqual([3, 2, 1]);
   });
 
-  it('speed_run tie-breaks equal times by score', () => {
+  it('speed_run breaks a tied score by time', () => {
     const participants = [
-      { userId: 1, totalScore: 20, averageTime: 5 },
-      { userId: 2, totalScore: 35, averageTime: 5 }
+      { userId: 1, totalScore: 35, averageTime: '5.20' }, // DECIMAL arrives as text
+      { userId: 2, totalScore: 35, averageTime: '10.10' },
+      { userId: 3, totalScore: 35, averageTime: '3.90' }
     ];
     const ranked = tournamentService._rankParticipants('speed_run', participants);
-    expect(ranked.map(p => p.userId)).toEqual([2, 1]);
+    expect(ranked.map(p => p.userId)).toEqual([3, 1, 2]);
   });
 
   it('handles participants with a null averageTime without crashing', () => {

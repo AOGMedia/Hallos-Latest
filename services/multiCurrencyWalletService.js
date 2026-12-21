@@ -158,9 +158,10 @@ class MultiCurrencyWalletService {
    * @param {string} params.reference - Transaction reference
    * @param {string} params.description - Transaction description
    * @param {Object} params.metadata - Additional metadata
+   * @param {Object} [params.transaction] - Join this transaction instead of opening one
    * @returns {Promise<Object>} Updated wallet
    */
-  async creditWallet({ userId, currency, amount, reference, description, metadata = {} }) {
+  async creditWallet({ userId, currency, amount, reference, description, metadata = {}, transaction: outer = null }) {
     try {
       this.validateCurrency(currency);
       this.validateAmount(amount);
@@ -196,7 +197,7 @@ class MultiCurrencyWalletService {
 
           return this.formatWalletResponse(wallet);
         },
-        { operationType: 'credit_wallet' }
+        { operationType: 'credit_wallet', transaction: outer }
       );
 
       console.log(`[Multi-Currency Wallet] Credited ${amount} ${currency} to user ${userId}`);
@@ -216,9 +217,10 @@ class MultiCurrencyWalletService {
    * @param {string} params.reference - Transaction reference
    * @param {string} params.description - Transaction description
    * @param {Object} params.metadata - Additional metadata
+   * @param {Object} [params.transaction] - Join this transaction instead of opening one
    * @returns {Promise<Object>} Updated wallet
    */
-  async debitWallet({ userId, currency, amount, reference, description, metadata = {} }) {
+  async debitWallet({ userId, currency, amount, reference, description, metadata = {}, transaction: outer = null }) {
     try {
       this.validateCurrency(currency);
       this.validateAmount(amount);
@@ -254,7 +256,7 @@ class MultiCurrencyWalletService {
 
           return this.formatWalletResponse(wallet);
         },
-        { operationType: 'debit_wallet' }
+        { operationType: 'debit_wallet', transaction: outer }
       );
 
       console.log(`[Multi-Currency Wallet] Debited ${amount} ${currency} from user ${userId}`);
