@@ -33,10 +33,10 @@ const waitFor = async (check) => {
 let categoryId;
 let admin;
 
-async function begin(players, totalRounds) {
+async function begin(players, totalRounds, format = 'classic', entryFee = 0) {
   const hour = 60 * 60 * 1000;
   const made = await tournaments.createTournament(admin.id, {
-    name: `Rounds ${RUN}`, format: 'classic', entryFee: 0, categoryId, totalRounds, minParticipants: 2,
+    name: `Rounds ${RUN}`, format, entryFee, categoryId, totalRounds, minParticipants: 2,
     registrationDeadline: new Date(Date.now() + hour).toISOString(), startTime: new Date(Date.now() + 2 * hour).toISOString(),
   });
   const id = made.tournamentId || made.id || made.tournament.id;
@@ -89,10 +89,14 @@ it('someone leaves first, then the others finish', async () => {
   const [a, b, c] = await three();
   const id = await begin([a, b, c], 1);
   await play(id, 1, a, 3);
+  await play(id, 1, c, 9); // well ahead, then leaves
   await tournaments.forfeitTournament(id, c.id);
   await play(id, 1, b, 5);
   await finished(id);
+  await waitFor(async () => (await placesOf(id)).length === 3);
   expect(await placesOf(id)).toEqual([b.id, a.id, c.id]);
+  const { participants } = await tournaments.getTournamentLeaderboard(id);
+  expect(participants.map((p) => p.userId)).toEqual([b.id, a.id, c.id]); // the standings agree with the prizes
 });
 
 it('the others finish first, then the last one leaves', async () => {
@@ -175,4 +179,58 @@ it('speed points go by the time taken, without the moment the last answer is sho
   const slow = await tournaments.submitAnswer(id, 1, a.id, questions[2], 'b', began);
   now.mockRestore();
   expect(slow.pointsEarned).toBe(base(questions[2]));
+});
+
+describe('a knockout', () => {
+  const lobby = require('../../services/lobbyService');
+  const wallet = require('../../services/quizWalletService');
+  const matchOf = async (id, n) => (await query('SELECT * FROM quiz_matches WHERE tournament_id = $1 AND round_number = $2', [id, n])).rows[0];
+  const fight = async (match, userId, right) => {
+    for (const [i, q] of match.questions.entries()) await lobby.submitAnswer(match.id, userId, q, i < right ? 'b' : 'a', Date.now(), {});
+  };
+  /** Three players: one match and a free pass, then the final. */
+  async function toFinal() {
+    const players = await three();
+    for (const p of players) await wallet.recordTransaction(p.id, 'admin_adjustment', 1000, {});
+    const id = await begin(players, undefined, 'knockout', 100);
+    const first = await matchOf(id, 1);
+    const [strong, weak] = [first.challenger_id, first.opponent_id];
+    await fight(first, strong, 10);
+    await fight(first, weak, 1);
+    const rested = players.map((p) => p.id).find((x) => x !== strong && x !== weak);
+    await new Promise((r) => setTimeout(r, 8500)); // the break
+    const final = await waitFor(() => matchOf(id, 2));
+    return { id, final, strong, weak, rested };
+  }
+
+  it('goes to whoever wins the final, even with fewer points overall, and so does first prize', async () => {
+    const { id, final, strong, weak, rested } = await toFinal();
+    await fight(final, rested, 9);
+    await fight(final, strong, 7);
+    await finished(id);
+    await waitFor(async () => (await placesOf(id)).length === 3);
+    expect(await placesOf(id)).toEqual([rested, strong, weak]);
+    const { rows } = await query('SELECT user_id, prize_won FROM quiz_tournament_participants WHERE tournament_id = $1 ORDER BY placement', [id]);
+    expect(rows.map((r) => Number(r.prize_won))).toEqual([180, 90, 30]);
+    // 1000 plus the welcome points are the same for all three, so compare them.
+    const [w, l] = [await wallet.getBalance(rested), await wallet.getBalance(strong)];
+    expect(w - l).toBe(90);
+  });
+
+  it('still goes to the finalist who won both matches', async () => {
+    const { id, final, strong, rested } = await toFinal();
+    await fight(final, rested, 2);
+    await fight(final, strong, 8);
+    await finished(id);
+    await waitFor(async () => (await placesOf(id)).length === 3);
+    expect((await placesOf(id)).slice(0, 2)).toEqual([strong, rested]);
+  });
+
+  it('goes to the finalist who stayed when the other leaves', async () => {
+    const { id, strong, rested } = await toFinal();
+    await tournaments.forfeitTournament(id, strong);
+    await finished(id);
+    await waitFor(async () => (await placesOf(id)).length === 3);
+    expect((await placesOf(id)).slice(0, 2)).toEqual([rested, strong]);
+  });
 });

@@ -1418,6 +1418,14 @@ class TournamentService {
 
     if (roundNumber < tournament.totalRounds) {
       await this.advanceToNextRound(tournament.id, roundNumber, qualifyingUserIds);
+    } else if (tournament.format === 'knockout') {
+      // The final decides the champion, not points added up over the bracket: a
+      // finalist who had a free pass played one match fewer. No announcement
+      // here, as both finalists are told their place as the prizes go out.
+      await QuizTournamentParticipant.update(
+        { status: 'eliminated', eliminatedAt: new Date() },
+        { where: { tournamentId: tournament.id, userId: { [Op.notIn]: qualifyingUserIds }, status: 'active' } }
+      );
     }
 
     const remainingActive = await QuizTournamentParticipant.count({
@@ -1524,8 +1532,8 @@ class TournamentService {
    * alone let someone who tapped at random beat everyone who read the question,
    * because averageTime covers wrong answers too.
    *
-   * Someone who left places below those who played on to the same point,
-   * whatever they had scored by then: leaving puts you out.
+   * Someone who is out places below those still in at the same point, whatever
+   * they had scored by then: they left, or lost the knockout final.
    */
   _rankParticipants(format, participants) {
     const out = (p) => (p.status === 'eliminated' ? 1 : 0);
@@ -1865,7 +1873,11 @@ class TournamentService {
     }
 
     const participants = await QuizTournamentParticipant.findAll({ where: { tournamentId } });
-    const rankedInstances = this._rankParticipants(tournament.format, participants);
+    // Once it is over, the places the prizes went by come first: finishing marks
+    // nearly everyone 'eliminated', so ranking again could disagree with them.
+    const place = (p) => p.placement ?? Number.MAX_SAFE_INTEGER;
+    const rankedInstances = this._rankParticipants(tournament.format, participants)
+      .sort((a, b) => place(a) - place(b));
 
     const statsRows = await UserQuizStats.findAll({
       where: { userId: rankedInstances.map(p => p.userId) },
