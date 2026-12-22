@@ -56,6 +56,22 @@ describe('ordinary accounts', () => {
   });
 });
 
+describe('sign-up on a shared network (school Wi-Fi, carriers)', () => {
+  test('refused attempts and repeat taps never use up the network\'s limit', async () => {
+    const existing = await makeUser({ firstname: 'Shared' });
+    const start = (email) =>
+      api('POST', '/auth/signup/start', {
+        body: { firstname: 'A', lastname: 'B', email, password: 'secret123', confirmPassword: 'secret123' },
+      });
+    // Before: the 21st tap from one network was refused for 15 minutes.
+    for (let i = 0; i < 25; i++) {
+      const res = await start(existing.email);
+      expect(res.status).toBe(400);
+      expect(res.body.code).toBe('EMAIL_IN_USE');
+    }
+  });
+});
+
 describe('staff logins', () => {
   let root;
   let roleId;

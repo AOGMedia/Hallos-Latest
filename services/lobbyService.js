@@ -1087,8 +1087,20 @@ class LobbyService {
    * @param {Object} options - Query options (status, page, limit)
    * @returns {Promise<{challenges: Array, totalCount: number}>}
    */
+  /**
+   * The challenged player has the challenge on screen. Returns the challenger's
+   * id to tell, or null when it isn't an open challenge sent to this player.
+   */
+  async markChallengeSeen(challengeId, userId) {
+    if (typeof challengeId !== 'string' || !/^[0-9a-f-]{36}$/i.test(challengeId)) return null;
+    const match = await QuizMatch.findByPk(challengeId, { attributes: ['id', 'status', 'opponentId', 'challengerId', 'expiresAt'] });
+    if (!match || match.status !== 'pending' || Number(match.opponentId) !== Number(userId)) return null;
+    if (match.expiresAt && new Date(match.expiresAt) <= new Date()) return null;
+    return match.challengerId;
+  }
+
   async getChallenges(options = {}) {
-    const { status = 'pending', page = 1, limit = 20, excludeUserId = null } = options;
+    const { status = 'pending', page = 1, limit = 20, excludeUserId = null, onlyForMe = false } = options;
     const offset = (page - 1) * limit;
 
     const where = {
@@ -1111,6 +1123,12 @@ class LobbyService {
         { opponentId: null },
         { opponentId: excludeUserId }
       ];
+      // Only the challenges sent to this player: what the app checks for so a
+      // challenge missed live still reaches them.
+      if (onlyForMe) {
+        delete where[Op.or];
+        where.opponentId = excludeUserId;
+      }
     }
 
     const { count, rows } = await QuizMatch.findAndCountAll({

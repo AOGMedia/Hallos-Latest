@@ -53,6 +53,13 @@ const ALERTS = {
     path: '/quiz-classes?tab=live',
     action: 'Open quiz classes',
   },
+  'signup.code_surge': {
+    label: 'Unusually many sign-up code emails',
+    description: 'More sign-up code emails than usual went out in an hour. Could be a real rush, or someone misusing the sign-up form.',
+    permission: 'security.view',
+    path: '/security',
+    action: 'Open security',
+  },
   'quizbots.ai_unavailable': {
     label: 'AI players can’t reach any AI service',
     description: 'Every free AI service has been busy, used up or refusing for 10 minutes. AI players keep playing with their built-in brain.',

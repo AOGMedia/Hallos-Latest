@@ -116,7 +116,19 @@ exports.signupVerify = async (req, res) => {
       code: req.body.code
     });
     const token = finishSignup(req, user, { referralCode, quizInviteToken });
-    res.status(201).json({ message: 'User created successfully', token });
+    // The user too (same fields as log-in), so the site needn't ask /auth/me straight after.
+    res.status(201).json({
+      message: 'User created successfully',
+      token,
+      user: {
+        id: user.id,
+        email: user.email,
+        firstname: user.firstname,
+        lastname: user.lastname,
+        role: user.role,
+        avatarUrl: avatarUrlOf(user)
+      }
+    });
   } catch (error) {
     sendSignupError(res, error, 'Signup verify error');
   }

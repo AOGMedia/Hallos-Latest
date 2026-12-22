@@ -23,6 +23,15 @@ const RESEND_COOLDOWN_SECONDS = 60;
 const MAX_SENDS_PER_HOUR = 5;
 const MAX_ATTEMPTS = 5;
 
+/**
+ * How long a request waits for the email provider before answering anyway.
+ * A fast failure still answers 502 (so they can retry at once); a slow send
+ * carries on in the background instead of holding the request open, and if it
+ * fails later the resend cooldown is cleared so "Resend" works straight away.
+ * An object so tests can shorten it.
+ */
+const timing = { emailWaitMs: 8000 };
+
 class SignupError extends Error {
   constructor(message, status, code, details = {}) {
     super(message);
@@ -64,13 +73,32 @@ const removeExpiredLater = () => {
 const sendCode = async (pending, code) => {
   // Loaded here so tests (and boot) don't need mail configuration.
   const { sendSignupVerificationCode } = require('../utils/email');
-  try {
-    await sendSignupVerificationCode(pending.email, pending.firstname, code, CODE_TTL_MINUTES);
-  } catch (error) {
-    console.error('[Signup] Verification email failed:', error.message);
-    // Let them try again straight away rather than wait out the cooldown.
-    await pending.update({ lastSentAt: new Date(0) }).catch(() => {});
+  // Site-wide count of code emails; alerts staff on an unusual hour (never throws).
+  require('./signupEmailWatch').noteCodeSent();
+  const sending = Promise.resolve()
+    .then(() => sendSignupVerificationCode(pending.email, pending.firstname, code, CODE_TTL_MINUTES))
+    .then(
+      () => 'sent',
+      async (error) => {
+        console.error('[Signup] Verification email failed:', error.message);
+        // Let them try again straight away rather than wait out the cooldown.
+        await pending.update({ lastSentAt: new Date(0) }).catch(() => {});
+        return 'failed';
+      }
+    );
+
+  let timer;
+  const slow = new Promise((resolve) => {
+    timer = setTimeout(() => resolve('slow'), timing.emailWaitMs);
+  });
+  const outcome = await Promise.race([sending, slow]);
+  clearTimeout(timer);
+
+  if (outcome === 'failed') {
     throw new SignupError("We couldn't send your code right now. Please try again.", 502, 'EMAIL_SEND_FAILED');
+  }
+  if (outcome === 'slow') {
+    console.warn(`[Signup] Verification email still sending after ${timing.emailWaitMs} ms; answered without waiting`);
   }
 };
 
@@ -109,17 +137,25 @@ const startSignup = async ({ firstname, lastname, email, password, referralCode,
   const typedEmail = String(email).trim();
   const emailKey = emailKeyOf(email);
 
-  if (await accountExists(emailKey)) {
+  // The account lookup and the DNS check run side by side (the DNS one can take
+  // seconds); the answers are still checked in the same order as before.
+  const disposable = isDisposableEmail(emailKey);
+  const [exists, acceptsMail] = await Promise.all([
+    accountExists(emailKey),
+    disposable ? true : domainAcceptsMail(emailKey)
+  ]);
+
+  if (exists) {
     throw new SignupError('User already exists', 400, 'EMAIL_IN_USE');
   }
-  if (isDisposableEmail(emailKey)) {
+  if (disposable) {
     throw new SignupError(
       "Temporary email addresses can't be used. Please use an email you'll keep.",
       400,
       'DISPOSABLE_EMAIL'
     );
   }
-  if (!(await domainAcceptsMail(emailKey))) {
+  if (!acceptsMail) {
     throw new SignupError("This email address can't receive mail. Please check it for typos.", 400, 'EMAIL_DOMAIN_INVALID');
   }
 
@@ -256,6 +292,7 @@ module.exports = {
   verifySignup,
   SignupError,
   // Exported for tests.
+  timing,
   hashCode,
   CODE_TTL_MINUTES,
   MAX_ATTEMPTS,
