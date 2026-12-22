@@ -121,6 +121,9 @@ class WebSocketManager {
 
     // Connection handler
     this.io.on('connection', (socket) => {
+      // Every open tab or device of a person sits in their own room, so a message
+      // can reach whichever one is still alive (see liveSocketOf / sendOrQueue).
+      socket.join(this.userRoom(socket.userId));
       this.handleConnection(socket);
     });
 
@@ -502,9 +505,14 @@ class WebSocketManager {
       const clientTime = data.timestamp;
       const latency = serverTime - clientTime;
 
-      // Update last heartbeat
-      if (this.connectedUsers.has(userId)) {
-        this.connectedUsers.get(userId).lastHeartbeat = serverTime;
+      // Update last heartbeat. If the socket on record is gone, this live one
+      // takes its place, so the person stays reachable while they show online.
+      const known = this.connectedUsers.get(userId);
+      if (known && this.io.sockets.sockets.get(known.socketId)) {
+        known.lastHeartbeat = serverTime;
+      } else {
+        this.connectedUsers.set(userId, { socketId: socket.id, lastHeartbeat: serverTime });
+        this.userSockets.set(socket.id, userId);
       }
 
       // Mark user as active in Redis
@@ -533,6 +541,17 @@ class WebSocketManager {
    */
   registerActiveUserEvents(socket) {
     const userId = socket.userId;
+
+    // The challenged player's screen is showing the challenge: tell the challenger,
+    // so their waiting screen can say so. Checked against the database first.
+    socket.on('challenge_seen', async (data) => {
+      try {
+        const challengerId = await lobbyService.markChallengeSeen(data?.challengeId, userId);
+        if (challengerId) this.sendOrQueue(challengerId, 'challenge_seen', { challengeId: data.challengeId });
+      } catch (error) {
+        console.error(`[WebSocket] challenge_seen from ${userId} failed:`, error.message);
+      }
+    });
 
     // User activity ping (when user interacts with quiz screen)
     socket.on('user_activity', async () => {
@@ -858,12 +877,22 @@ class WebSocketManager {
       }
     }
 
-    // Remove from tracking
-    this.connectedUsers.delete(userId);
+    // Remove from tracking. Another tab or device may still be open: it then
+    // becomes the socket on record, and the person stays online and reachable.
+    // (Closing an older tab used to erase the person even with a live one left.)
     this.userSockets.delete(socket.id);
+    const stillOpen = this.liveSocketOf(userId);
+    if (this.connectedUsers.get(userId)?.socketId === socket.id) {
+      if (stillOpen) {
+        this.connectedUsers.set(userId, { socketId: stillOpen.id, lastHeartbeat: Date.now() });
+      } else {
+        this.connectedUsers.delete(userId);
+      }
+    }
 
-    // Mark user as inactive in Redis (only if not in grace period)
-    if (!matchId && !tournamentId) {
+    // Mark user as inactive in Redis (only if not in grace period, and only
+    // when no other tab or device of theirs is still connected)
+    if (!matchId && !tournamentId && !stillOpen) {
       activeUserTracker.markUserInactive(userId).catch(err => {
         console.error(`[WebSocket] Error marking user ${userId} inactive:`, err.message);
       });
@@ -1177,7 +1206,11 @@ class WebSocketManager {
       return;
     }
     const socket = this.getUserSocket(normalizedId);
-    if (socket) {
+    if (socket && WebSocketManager.ALL_TABS.has(event)) {
+      // A challenge must show on whichever tab or device they are looking at.
+      this.io.to(this.userRoom(normalizedId)).emit(event, payload);
+      console.log(`[WebSocket] Emitted '${event}' to every tab of user ${normalizedId}`);
+    } else if (socket) {
       socket.emit(event, payload);
       console.log(`[WebSocket] Emitted '${event}' to user ${normalizedId}`);
     } else {
@@ -1194,8 +1227,12 @@ class WebSocketManager {
     const pending = this.pendingEvents.get(normalizedId);
     if (!pending || pending.length === 0) return;
 
-    const cutoff = Date.now() - 5 * 60 * 1000;
-    const fresh = pending.filter(e => e.queuedAt > cutoff);
+    const now = Date.now();
+    const cutoff = now - 5 * 60 * 1000;
+    // A held challenge is worthless once it has run out: showing it would only
+    // offer something that can no longer be accepted.
+    const fresh = pending.filter(e => e.queuedAt > cutoff
+      && !(e.payload?.expiresAt && new Date(e.payload.expiresAt).getTime() <= now));
 
     fresh.forEach(({ event, payload }) => {
       socket.emit(event, payload);
@@ -1256,8 +1293,25 @@ class WebSocketManager {
    */
   getUserSocket(userId) {
     const connection = this.connectedUsers.get(Number(userId));
-    if (!connection) return null;
-    return this.io.sockets.sockets.get(connection.socketId);
+    const recorded = connection && this.io?.sockets.sockets.get(connection.socketId);
+    // The socket on record can be gone while another tab or device is still open.
+    return recorded || this.liveSocketOf(userId);
+  }
+
+  /** The room holding every open socket of one person. */
+  userRoom(userId) {
+    return `user:${Number(userId)}`;
+  }
+
+  /** Any socket of this person that is still connected, or null. */
+  liveSocketOf(userId) {
+    const ids = this.io?.sockets?.adapter?.rooms?.get(this.userRoom(userId));
+    if (!ids) return null;
+    for (const id of ids) {
+      const socket = this.io.sockets.sockets.get(id);
+      if (socket?.connected) return socket;
+    }
+    return null;
   }
 
   /**
@@ -1289,5 +1343,8 @@ class WebSocketManager {
     }
   }
 }
+
+/** Sent to every open tab of a person, not just one: they are about a choice to make. */
+WebSocketManager.ALL_TABS = new Set(['challenge_received', 'challenge_cancelled', 'challenge_seen']);
 
 module.exports = new WebSocketManager();
