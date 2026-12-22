@@ -103,6 +103,17 @@ const DIRECT = [
   ['POST', `/api/live-quiz/admin/classes/${ID}/cancel-live`, 'livequiz.manage'],
   ['POST', `/api/live-quiz/admin/classes/${ID}/retry-payout`, 'livequiz.manage'],
   ['POST', '/api/live-quiz/admin/money-check', 'livequiz.manage'],
+  ['GET', '/api/admin/marketplace/stores', 'marketplace.view'],
+  ['GET', '/api/admin/marketplace/stores/counts', 'marketplace.view'],
+  ['GET', `/api/admin/marketplace/stores/${ID}`, 'marketplace.view'],
+  ['POST', `/api/admin/marketplace/stores/${ID}/approve`, 'marketplace.sellers'],
+  ['POST', `/api/admin/marketplace/stores/${ID}/reject`, 'marketplace.sellers'],
+  ['POST', `/api/admin/marketplace/stores/${ID}/suspend`, 'marketplace.sellers'],
+  ['POST', `/api/admin/marketplace/stores/${ID}/reinstate`, 'marketplace.sellers'],
+  ['GET', '/api/admin/marketplace/cases', 'marketplace.view'],
+  ['GET', '/api/admin/marketplace/cases/counts', 'marketplace.view'],
+  ['GET', `/api/admin/marketplace/cases/${ID}`, 'marketplace.view'],
+  ['POST', `/api/admin/marketplace/cases/${ID}/decide`, 'marketplace.disputes'],
 ].map(([method, url, permission]) => ({ method, url, permission }));
 
 const CASES = [

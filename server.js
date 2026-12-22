@@ -70,6 +70,8 @@ const { ensureVideoDrafts } = require('./utils/ensureVideoDrafts');
 const liveQuiz = require('./modules/liveQuiz');
 const scaloo = require('./modules/scaloo');
 const quizBots = require('./modules/quizBots');
+const marketplace = require('./modules/marketplace');
+const inbox = require('./modules/inbox');
 const staffActionLogger = require('./middleware/staffActionLogger');
 const LiveClassCleanupService = require('./services/liveClassCleanupService');
 const emailSchedulerService = require('./services/emailSchedulerService');
@@ -216,6 +218,10 @@ app.use('/api/email-portal', emailCampaignRoutes);
 app.use('/api/users', userRoutes);
 app.use('/api/payments', financialRateLimiter, paymentRoutes);
 app.use('/api/wallet', financialRateLimiter, walletRoutes);
+// Marketplace staff screens: a self-contained module (modules/marketplace/README.md).
+// Mounted before /api/admin with its own permission per route and a final 404, so
+// these paths never reach the other admin routes.
+app.use('/api/admin/marketplace', marketplace.adminRouter);
 app.use('/api/admin', adminRoutes);
 app.use('/api/courses', courseRoutes);
 app.use('/api/profile', profileRoutes);
@@ -249,6 +255,10 @@ app.use('/api/notifications', require('./routes/notificationRoutes'));
 app.use('/api/class-feedback', require('./routes/classFeedbackRoutes'));
 // Quiz live classes: a self-contained module (modules/liveQuiz/README.md).
 app.use('/api/live-quiz', liveQuiz.router);
+// The marketplace: wallet-paid orders held until the buyer confirms (modules/marketplace/README.md).
+app.use('/api/marketplace', marketplace.router);
+// The website bell: each person's in-app notifications (modules/inbox/index.js).
+app.use('/api/inbox', inbox.router);
 // The marketing agency's lead exchange: POST /v1/leads and /v1/leads/status (modules/scaloo/README.md).
 app.use('/v1', scaloo.router);
 app.use('/uploads', express.static('uploads'));
@@ -324,6 +334,10 @@ sequelize.sync({ force: false })
   .then(() => scaloo.ensure())
   // Same: without it the quiz lobby simply shows no AI players.
   .then(() => quizBots.ensure())
+  // Same: without it the bell simply stays empty.
+  .then(() => inbox.ensure())
+  // Same: without it the marketplace says it's unavailable; nothing else changes.
+  .then(() => marketplace.ensure())
   .then(() => {
     const server = app.listen(PORT, () => {
       console.log(`Server running on http://localhost:${PORT}`);
@@ -366,6 +380,11 @@ sequelize.sync({ force: false })
 
       // AI players: plays the AI side of practice games, and picks them up after a restart (never throws).
       quizBots.start();
+
+      // Marketplace: sends overdue orders to staff and reminds buyers (never moves money, never throws).
+      marketplace.start();
+      // Bell: clears notifications older than 120 days, nightly (never throws).
+      inbox.start();
 
       // Emails feedback links to people who joined, a little after each class ends.
       try {

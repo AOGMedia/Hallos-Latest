@@ -67,6 +67,20 @@ const ALERTS = {
     path: '/settings',
     action: 'Open settings',
   },
+  'marketplace.store_applied': {
+    label: 'Someone applies to sell on the marketplace',
+    description: 'A new store is waiting for approval.',
+    permission: 'marketplace.sellers',
+    path: '/marketplace/stores',
+    action: 'Open stores',
+  },
+  'marketplace.case_opened': {
+    label: 'A marketplace order needs a decision',
+    description: 'A buyer and seller couldn’t settle a problem, or a buyer didn’t answer in time. The money stays held until staff decide.',
+    permission: 'marketplace.disputes',
+    path: '/marketplace/decisions',
+    action: 'Open decisions',
+  },
 };
 
 const select = (sql, replacements) => sequelize.query(sql, { replacements, type: QueryTypes.SELECT });
