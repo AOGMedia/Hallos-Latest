@@ -71,7 +71,8 @@ jest.mock('dns', () => ({
 
 const bcrypt = require('bcryptjs');
 const service = require('../services/signupVerificationService');
-const { domainAcceptsMail, isDisposableEmail } = require('../utils/emailDomainCheck');
+const { domainAcceptsMail, isDisposableEmail, clearDomainCache } = require('../utils/emailDomainCheck');
+const DEFAULT_EMAIL_WAIT_MS = service.timing.emailWaitMs;
 
 const details = {
   firstname: 'Ada',
@@ -89,6 +90,8 @@ beforeEach(() => {
   mockPending.length = 0;
   mockSent.length = 0;
   jest.clearAllMocks();
+  clearDomainCache();
+  service.timing.emailWaitMs = DEFAULT_EMAIL_WAIT_MS;
   mockResolveMx.mockResolvedValue([{ exchange: 'mx.example.com', priority: 10 }]);
   mockResolve4.mockRejectedValue(noData());
   mockResolve6.mockRejectedValue(noData());
@@ -142,6 +145,76 @@ describe('start', () => {
     await expect(service.startSignup(details)).rejects.toMatchObject({ status: 502, code: 'EMAIL_SEND_FAILED' });
     await service.resendCode({ email: details.email });
     expect(mockSent).toHaveLength(1);
+  });
+});
+
+describe('a slow email provider', () => {
+  const email = () => require('../utils/email').sendSignupVerificationCode;
+  const later = (ms, fn) => new Promise((resolve, reject) => setTimeout(() => fn(resolve, reject), ms));
+
+  test('sign-up answers without waiting for it, and the code still arrives', async () => {
+    service.timing.emailWaitMs = 50;
+    email().mockImplementationOnce((to, firstname, code) => later(1000, (resolve) => resolve(mockSent.push({ to, code }))));
+    await expect(service.startSignup(details)).resolves.toMatchObject({ resendAfterSeconds: 60 });
+    // Answered while the email was still on its way.
+    expect(mockSent).toHaveLength(0);
+    await later(1200, (resolve) => resolve());
+    expect(mockSent).toHaveLength(1);
+    await expect(service.verifySignup({ email: details.email, code: lastCode() })).resolves.toHaveProperty('user');
+  });
+
+  test('if the slow send fails afterwards, Resend works straight away', async () => {
+    service.timing.emailWaitMs = 50;
+    email().mockImplementationOnce(() => later(150, (_, reject) => reject(new Error('smtp timeout'))));
+    await service.startSignup(details);
+    await later(250, (resolve) => resolve());
+    // Without the cleared cooldown this would be RESEND_TOO_SOON.
+    await expect(service.resendCode({ email: details.email })).resolves.toMatchObject({ resendAfterSeconds: 60 });
+    expect(mockSent.filter((m) => m.to === details.email)).toHaveLength(1);
+  });
+
+  test('a fast failure still answers 502 (unchanged)', async () => {
+    email().mockRejectedValueOnce(new Error('brevo down'));
+    await expect(service.startSignup(details)).rejects.toMatchObject({ status: 502, code: 'EMAIL_SEND_FAILED' });
+  });
+});
+
+describe('checks run together but answer in the same order', () => {
+  test('an existing account wins over a bad domain', async () => {
+    mockUsers.push({ id: 9, email: 'ada@example.com' });
+    mockResolveMx.mockRejectedValue(Object.assign(new Error('nx'), { code: 'ENOTFOUND' }));
+    mockResolve4.mockRejectedValue(Object.assign(new Error('nx'), { code: 'ENOTFOUND' }));
+    await expect(service.startSignup(details)).rejects.toMatchObject({ code: 'EMAIL_IN_USE' });
+  });
+
+  test('a throwaway inbox is refused without a DNS lookup', async () => {
+    await expect(service.startSignup({ ...details, email: 'x@mailinator.com' })).rejects.toMatchObject({
+      code: 'DISPOSABLE_EMAIL'
+    });
+    expect(mockResolveMx).not.toHaveBeenCalled();
+  });
+});
+
+describe('domain answers are remembered', () => {
+  test('a clear answer is reused without asking DNS again', async () => {
+    expect(await domainAcceptsMail('a@example.com')).toBe(true);
+    expect(await domainAcceptsMail('b@EXAMPLE.com')).toBe(true);
+    expect(mockResolveMx).toHaveBeenCalledTimes(1);
+  });
+
+  test('a clear "no mail here" is remembered too', async () => {
+    mockResolveMx.mockRejectedValue(Object.assign(new Error('nx'), { code: 'ENOTFOUND' }));
+    mockResolve4.mockRejectedValue(Object.assign(new Error('nx'), { code: 'ENOTFOUND' }));
+    expect(await domainAcceptsMail('a@gmial.con')).toBe(false);
+    expect(await domainAcceptsMail('a@gmial.con')).toBe(false);
+    expect(mockResolveMx).toHaveBeenCalledTimes(1);
+  });
+
+  test('DNS trouble is never remembered', async () => {
+    mockResolveMx.mockRejectedValueOnce(Object.assign(new Error('timeout'), { code: 'ETIMEOUT' }));
+    expect(await domainAcceptsMail('a@example.com')).toBe(true);
+    expect(await domainAcceptsMail('a@example.com')).toBe(true);
+    expect(mockResolveMx).toHaveBeenCalledTimes(2);
   });
 });
 
