@@ -17,6 +17,7 @@ exports.register = handle(async (req) => {
   return registrations.register(req.user, req.params.id, req.body);
 }, 'Registering for a quiz class');
 
+exports.winners = handle((req) => discovery.winners(req.user ?? null), 'Listing recent quiz winners');
 exports.show = handle((req) => discovery.show(req.user ?? null, req.params.id), 'Reading a quiz show page');
 exports.registerAll = handle(async (req) => {
   await discovery.assertCanSee(req.user);

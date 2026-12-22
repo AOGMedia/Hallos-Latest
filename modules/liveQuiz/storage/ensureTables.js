@@ -382,6 +382,8 @@ const STATEMENTS = [
   'CREATE UNIQUE INDEX IF NOT EXISTS live_quiz_payouts_once ON live_quiz_payouts (idempotency_key)',
   'CREATE INDEX IF NOT EXISTS live_quiz_payouts_episode ON live_quiz_payouts (episode_id, user_id)',
   'CREATE INDEX IF NOT EXISTS live_quiz_payouts_user ON live_quiz_payouts (user_id, created_at DESC)',
+  // The quiz classes page's "Last week's winners" reads recent payouts.
+  'CREATE INDEX IF NOT EXISTS live_quiz_payouts_recent ON live_quiz_payouts (created_at DESC)',
   // The daily money check: one row per run, with whatever didn't add up.
   // Read-only over the money tables; staff see the latest run.
   `CREATE TABLE IF NOT EXISTS live_quiz_money_checks (

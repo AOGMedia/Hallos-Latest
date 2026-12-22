@@ -232,6 +232,41 @@ describe('paying out', () => {
   });
 });
 
+describe('last week’s winners (quiz classes page)', () => {
+  test('lists the top prize winners with short names; the host’s returned rewards and fees never count', async () => {
+    const q = await openQuiz();
+    const winner = await contestant(q.id, `Wina${RUN}`.slice(0, 20));
+    await contestant(q.id, 'Loser');
+    expect((await room(host, q.id).act('go-live')).status).toBe(200);
+    await win(q.id, winner);
+    await win(q.id, winner);
+    expect((await room(host, q.id).act('end')).status).toBe(200);
+    expect(await paidOut(q.id)).toBe(true);
+    // Earlier runs' prizes become older than a week, so this quiz's winner leads.
+    await query("UPDATE live_quiz_payouts SET created_at = created_at - INTERVAL '8 days' WHERE episode_id <> $1", [q.id]);
+
+    const res = await api('GET', `${BASE}/public/winners`, { token: host.token });
+    expect(res.status).toBe(200);
+    const { items, days, pointsShort } = res.body.data;
+    expect(days).toBe(7);
+    expect(typeof pointsShort).toBe('string');
+    expect(items.length).toBeGreaterThan(0);
+    expect(items.length).toBeLessThanOrEqual(3);
+    items.forEach((w, i) => {
+      expect(w).toMatchObject({ rank: i + 1, userId: expect.any(Number), name: expect.any(String), points: expect.any(Number), quizzes: expect.any(Number) });
+      if (i) expect(w.points).toBeLessThanOrEqual(items[i - 1].points);
+      // First name and an initial at most: never a full surname.
+      expect(w.name).toMatch(/^\S+( [A-Z]\.)?$/);
+    });
+    // The host got money back (unused rewards, fees) but won nothing.
+    expect(items.some((w) => w.userId === host.id)).toBe(false);
+
+    // 1st place (3) plus 2 correct answers (0.5 each).
+    expect(items[0]).toMatchObject({ rank: 1, userId: winner.id, points: 4, quizzes: 1 });
+    expect(items[0].name.startsWith('Wina')).toBe(true);
+  });
+});
+
 describe('the daily money check', () => {
   /** This test's problems only: other tests share the database. */
   const problemsFor = (run, ...ids) => run.problems.filter((p) => ids.includes(p.episodeId)).map((p) => p.problem);

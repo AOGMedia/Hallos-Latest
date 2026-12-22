@@ -11,6 +11,7 @@ const c = require('../controllers/contestantController');
  *   GET    /public/classes                 upcoming quiz classes (visitors too)
  *   GET    /public/classes/:id             a quiz class page (?team=<join token>)
  *   GET    /public/shows/:id               a repeating show: episodes, season leaderboard
+ *   GET    /public/winners                 the top prize winners of the last 7 days
  *   POST   /shows/:id/register-all         join every upcoming episode { currency, teamId | teamToken }
  *   GET    /registrations/mine             what I registered for
  *   POST   /registrations/verify           I'm back from card checkout { reference }
@@ -31,6 +32,7 @@ const registerLimit = rateLimit({
 router.get('/public/classes', optionalAuth, c.list);
 router.get('/public/classes/:id', optionalAuth, c.detail);
 router.get('/public/shows/:id', optionalAuth, c.show);
+router.get('/public/winners', optionalAuth, c.winners);
 router.post('/shows/:id/register-all', authMiddleware, registerLimit, c.registerAll);
 router.get('/registrations/mine', authMiddleware, c.mine);
 router.post('/registrations/verify', authMiddleware, registerLimit, c.verify);
