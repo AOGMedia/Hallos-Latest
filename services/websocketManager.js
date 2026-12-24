@@ -380,7 +380,9 @@ class WebSocketManager {
         console.error('[WebSocket] Submit answer error:', error);
         socket.emit('error', {
           code: 'SUBMIT_ANSWER_ERROR',
-          message: error.message
+          message: error.message,
+          // So the app knows which answer to ask the player for again.
+          questionId: data?.questionId
         });
       }
     });

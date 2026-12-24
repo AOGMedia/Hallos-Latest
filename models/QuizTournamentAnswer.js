@@ -43,7 +43,8 @@ const QuizTournamentAnswer = sequelize.define('QuizTournamentAnswer', {
     type: DataTypes.STRING(7),
     allowNull: false,
     field: 'selected_answer',
-    validate: { isIn: [['a', 'b', 'c', 'd', 'timeout']] }
+    // Questions can have up to five options (QuizQuestion allows a to e).
+    validate: { isIn: [['a', 'b', 'c', 'd', 'e', 'timeout']] }
   },
   isCorrect: {
     type: DataTypes.BOOLEAN,

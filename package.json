@@ -6,6 +6,9 @@
   "scripts": {
     "dev": "nodemon server.js",
     "start": "node server.js",
+    "local": "node scripts/local/start.js",
+    "local:stop": "node scripts/local/start.js stop",
+    "local:reset": "node scripts/local/start.js reset",
     "test": "jest",
     "test:watch": "jest --watch",
     "test:integration": "jest -c jest.integration.config.js --runInBand"

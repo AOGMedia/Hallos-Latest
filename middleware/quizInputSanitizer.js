@@ -299,8 +299,8 @@ class QuizInputSanitizer {
 
     // Accept both 'answer' and 'answerId' field names
     const answer = data.answer || data.answerId;
-    if (!answer || !['a', 'b', 'c', 'd'].includes(String(answer).toLowerCase())) {
-      errors.push('Invalid answer — must be a, b, c, or d');
+    if (!answer || !['a', 'b', 'c', 'd', 'e'].includes(String(answer).toLowerCase())) {
+      errors.push('Invalid answer — must be a, b, c, d or e');
     }
 
     // Accept both 'clientTimestamp' (ms) and 'timeInSeconds' (seconds)

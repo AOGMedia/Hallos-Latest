@@ -46,7 +46,8 @@ const QuizMatchAnswer = sequelize.define('QuizMatchAnswer', {
     allowNull: false,
     field: 'selected_answer',
     validate: {
-      isIn: [['a', 'b', 'c', 'd', 'timeout']]
+      // Questions can have up to five options (QuizQuestion allows a to e).
+      isIn: [['a', 'b', 'c', 'd', 'e', 'timeout']]
     }
   },
   isCorrect: {
