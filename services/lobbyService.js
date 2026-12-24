@@ -76,6 +76,24 @@ class LobbyService {
    * reconnect would surface stale popups for challenges already resolved.
    * For anything the recipient must not miss, use _emitToUserDurable instead.
    */
+  /**
+   * The challenge pop-up is open on every screen of the person it was sent
+   * to. Once they answer it on one (or it runs out), tell all their screens
+   * so the others close instead of offering a challenge that's gone. The
+   * screen that accepted ignores it. Best effort: a screen that misses it
+   * still drops the pop-up on its next check.
+   */
+  _closeOnAllScreens(userId, challengeId) {
+    try {
+      const websocketManager = require('./websocketManager');
+      if (userId && websocketManager.io) {
+        websocketManager.io.to(websocketManager.userRoom(Number(userId))).emit('challenge_closed', { challengeId });
+      }
+    } catch (e) {
+      console.error('[LobbyService] challenge_closed failed:', e.message);
+    }
+  }
+
   _emitToUser(userId, event, payload) {
     try {
       const websocketManager = require('./websocketManager');
@@ -363,6 +381,7 @@ class LobbyService {
     } catch (wsError) {
       console.error('[LobbyService] Failed to queue challenge_accepted:', wsError.message);
     }
+    this._closeOnAllScreens(userId, match.id);
 
     // Publish to the app-wide "Live Now" feed. Best-effort presentation only —
     // it must never be able to fail an accepted, escrowed match.
@@ -445,6 +464,11 @@ class LobbyService {
       challengeId: match.id,
       refundAmount: challenger.wagerAmount
     });
+
+    this._closeOnAllScreens(userId, match.id);
+
+    // The bell (never throws).
+    require('../modules/quizNotify').safely('challengeDeclined', { challengerId: challenger.userId, opponentId: userId, refund: challenger.wagerAmount });
 
     return {
       success: true,
@@ -695,7 +719,13 @@ class LobbyService {
       console.log(`[submitAnswer] correctAnswer: "${question.correctAnswer}" | answerId: "${answerId.toLowerCase()}" | isCorrect: ${isCorrect}`);
 
       // Calculate points earned (dynamic scoring)
-      const pointsEarned = isCorrect ? this.calculatePoints(question.difficulty, adjustedTime) : 0;
+      let pointsEarned = isCorrect ? this.calculatePoints(question.difficulty, adjustedTime) : 0;
+
+      // A way to play against an AI player (modules/quizBots/modes.js). Only AI
+      // games in turns can carry one; every other game skips this entirely.
+      const modes = aiTurns ? require('../modules/quizBots/modes') : null;
+      const mode = modes ? modes.modeOf(match) : null;
+      if (mode && isCorrect) pointsEarned = modes.points(mode, { difficulty: question.difficulty, seconds: adjustedTime, normal: pointsEarned });
 
       // Record answer
       const answer = await QuizMatchAnswer.create({
@@ -732,6 +762,8 @@ class LobbyService {
       const allAnswered = match.participants.every(
         p => p.answers.length === match.questions.length
       );
+      // Sudden death: it ends as soon as only one of the two misses a question.
+      const decided = mode ? modes.endsNow(mode, { isCorrect, otherAnswer }) : false;
 
       // Defer side-effects (socket emissions and endMatch) until after transaction commits
       setTimeout(async () => {
@@ -772,7 +804,7 @@ class LobbyService {
             });
           }
 
-          if (allAnswered) {
+          if (allAnswered || decided) {
             await this.endMatch(matchId);
           }
         } catch (e) {
@@ -823,6 +855,7 @@ class LobbyService {
       }
 
       // Calculate completion times for each participant
+      const answersBy = {};
       for (const participant of match.participants) {
         const answers = await QuizMatchAnswer.findAll({
           where: {
@@ -833,6 +866,7 @@ class LobbyService {
           transaction: t
         });
 
+        answersBy[participant.userId] = answers;
         if (answers.length > 0) {
           const firstAnswer = answers[0];
           const lastAnswer = answers[answers.length - 1];
@@ -861,6 +895,15 @@ class LobbyService {
         const p1Time = fair ? p1Total : p1.completionTime === Infinity ? Infinity : (p1.completionTime || 0);
         const p2Time = fair ? p2Total : p2.completionTime === Infinity ? Infinity : (p2.completionTime || 0);
         winnerId = p1Time <= p2Time ? p1.userId : p2.userId;
+      }
+
+      // A way to play against an AI player can decide it instead (sudden death:
+      // the one who didn't miss; the boss wins a tie). Only AI games have a mode.
+      if (this.isAiMatch(match)) {
+        const modes = require('../modules/quizBots/modes');
+        const mode = modes.modeOf(match);
+        const decided = mode ? modes.winner(mode, match, answersBy) : null;
+        if (decided != null) winnerId = decided;
       }
 
       // Tournament matches don't wager per-match (entry fee was collected at
@@ -949,6 +992,20 @@ class LobbyService {
       };
     });
 
+    // The bell: the winner of a game played for MP hears what landed (never throws).
+    if (endedMatch && !result.alreadyCompleted && endedMatch.matchType !== 'tournament' && !this.isAiMatch(endedMatch) && Number(endedMatch.escrowAmount) > 0) {
+      const loser = endedMatch.participants.find(p => p.userId !== result.winnerId);
+      const winner = endedMatch.participants.find(p => p.userId === result.winnerId);
+      if (loser && winner) {
+        require('../modules/quizNotify').safely('matchWon', { winnerId: result.winnerId, loserId: loser.userId, amount: Number(endedMatch.escrowAmount), score: `${winner.score} pts to ${loser.score}` });
+      }
+    }
+
+    // Missions, streak and XP for everyone who finished it (after the game is saved; never throws).
+    if (endedMatch && !result.alreadyCompleted) {
+      require('../modules/quizClimb').gameEnded(endedMatch, result.winnerId);
+    }
+
     // If this was a tournament knockout match, let the tournament engine know
     // so it can advance the bracket once every match in the round is done.
     // Deferred until after the transaction commits, same pattern as the
@@ -1034,6 +1091,11 @@ class LobbyService {
       console.error('[LobbyService] Failed to emit match_ended on forfeit:', wsError.message);
     }
 
+    // The bell: the one who stayed wins the MP (never throws).
+    if (match.matchType !== 'tournament' && !this.isAiMatch(match) && Number(match.escrowAmount) > 0) {
+      require('../modules/quizNotify').safely('matchWon', { winnerId, loserId: userId, amount: Number(match.escrowAmount), score: 'They left the game' });
+    }
+
     if (match.matchType === 'tournament') {
       setTimeout(() => {
         require('./tournamentService').onTournamentMatchEnded(match).catch(err => {
@@ -1079,6 +1141,12 @@ class LobbyService {
     this._emitToUser(challenger.userId, 'challenge_timeout', {
       challengeId: match.id
     });
+
+    // The bell: the player it was sent to missed it (never throws).
+    if (match.opponentId) {
+      this._closeOnAllScreens(match.opponentId, match.id);
+      require('../modules/quizNotify').safely('challengeMissed', { opponentId: match.opponentId, challengerId: challenger.userId, wager: challenger.wagerAmount });
+    }
   }
 
   /**

@@ -72,6 +72,9 @@ const scaloo = require('./modules/scaloo');
 const quizBots = require('./modules/quizBots');
 const marketplace = require('./modules/marketplace');
 const inbox = require('./modules/inbox');
+const quizNotify = require('./modules/quizNotify');
+const quizClubs = require('./modules/quizClubs');
+const quizClimb = require('./modules/quizClimb');
 const staffActionLogger = require('./middleware/staffActionLogger');
 const LiveClassCleanupService = require('./services/liveClassCleanupService');
 const emailSchedulerService = require('./services/emailSchedulerService');
@@ -232,6 +235,12 @@ app.use('/api/admin/live-series', sessionRecordingRoutes);
 // AI players in the 1v1 quiz lobby: a self-contained module (modules/quizBots/README.md).
 // Mounted before /api/quiz so that router's catch-all middleware never sees these paths.
 app.use('/api/quiz/ai', quizBots.router);
+// The quiz app's bell settings (modules/quizNotify). Same reason to mount it first.
+app.use('/api/quiz/notifications', quizNotify.router);
+// Morgan clubs (modules/quizClubs). Same reason to mount it first.
+app.use('/api/quiz/clubs', quizClubs.router);
+// Missions, streak, chests and XP (modules/quizClimb). Same reason to mount it first.
+app.use('/api/quiz/climb', quizClimb.router);
 app.use('/api/quiz', quizRoutes);
 app.use('/api/freebies', freebieRoutes);
 app.use('/api/coupons', couponRoutes);
@@ -336,6 +345,12 @@ sequelize.sync({ force: false })
   .then(() => quizBots.ensure())
   // Same: without it the bell simply stays empty.
   .then(() => inbox.ensure())
+  // Same: without it everyone simply gets the default quiz notification settings.
+  .then(() => quizNotify.ensure())
+  // Same: without it nobody shows a club; money and games are untouched.
+  .then(() => quizClubs.ensure())
+  // Same: without it missions and XP stay hidden; games are untouched.
+  .then(() => quizClimb.ensure())
   // Same: without it the marketplace says it's unavailable; nothing else changes.
   .then(() => marketplace.ensure())
   .then(() => {
@@ -385,6 +400,9 @@ sequelize.sync({ force: false })
       marketplace.start();
       // Bell: clears notifications older than 120 days, nightly (never throws).
       inbox.start();
+      quizClubs.start();
+      // Streak reminders, once a day (never throws).
+      quizClimb.start();
 
       // Emails feedback links to people who joined, a little after each class ends.
       try {

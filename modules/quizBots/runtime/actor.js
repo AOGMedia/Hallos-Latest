@@ -60,6 +60,10 @@ class MatchActor {
       await this.endForPlayer('unknown_persona', Number(row.bot_user_id));
       return false;
     }
+    // The boss of the week plays at Genius level, whoever it is (modes.js).
+    if (require('../modes').modeOf(match) === 'boss') {
+      this.persona = Object.freeze({ ...this.persona, level: 'genius', speed: Math.min(this.persona.speed || 1, 0.85), impulsive: 0.05 });
+    }
     this.botUserId = Number(row.bot_user_id);
     this.humanUserId = Number(row.human_user_id);
     this.startedAt = new Date(match.startedAt).getTime();

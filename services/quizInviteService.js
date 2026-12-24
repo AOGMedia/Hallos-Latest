@@ -522,6 +522,9 @@ class QuizInviteService {
       console.error('[QuizInviteService] Live invite-claim socket notify failed:', err.message);
     }
 
+    // The quiz bell keeps it too, for an inviter who wasn't looking (never throws).
+    require('../modules/quizNotify').safely('inviteJoined', { inviterId: invite.inviterUserId, friendName });
+
     if (notified) {
       await claim.update({ inviterNotifiedAt: new Date() });
     }

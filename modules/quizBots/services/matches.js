@@ -9,6 +9,7 @@ const roster = require('../personas/roster');
 const { TURN_REVEAL_MS } = require('../brain/pacing');
 const storage = require('../storage/ensureTables');
 const { errors } = require('../errors');
+const modes = require('../modes');
 
 /**
  * Starting an AI game.
@@ -106,25 +107,44 @@ async function closeLeftBehind(matchId, humanId) {
  * @returns the same shape the quiz app gets when a human accepts a challenge,
  *          plus opponent.isBot, so the existing game screen plays it unchanged.
  */
-async function startMatch(humanId, { opponentKey, categoryId, turns = false }) {
+async function startMatch(humanId, { opponentKey, categoryId, turns = false, mode = null }) {
   assertOpen();
   humanId = Number(humanId);
+
+  // A way to play (modes.js). The climb says whether it's open to this player
+  // and, for the ladder and the boss, who they play. Modes are played in turns.
+  let gate = null;
+  if (mode != null) {
+    if (!modes.MODES[mode]) throw errors.badMode();
+    gate = await modeGate(humanId, mode);
+    if (gate.opponentKey) opponentKey = gate.opponentKey;
+    turns = true;
+  }
 
   const persona = roster.byKey(opponentKey);
   const botUserId = persona ? accounts.userIdFor(persona.key) : null;
   if (!persona || !botUserId) throw errors.unknownOpponent();
-  if (!categoryId || !UUID.test(String(categoryId))) throw errors.badCategory();
-
-  const category = await QuizCategory.findByPk(categoryId, { attributes: ['id', 'name', 'isActive'] });
-  if (!category || category.isActive === false) throw errors.badCategory();
+  // Category roulette picks its own categories, one per question.
+  const roulette = mode === 'roulette';
+  let category = null;
+  if (!roulette) {
+    if (!categoryId || !UUID.test(String(categoryId))) throw errors.badCategory();
+    category = await QuizCategory.findByPk(categoryId, { attributes: ['id', 'name', 'isActive'] });
+    if (!category || category.isActive === false) throw errors.badCategory();
+  }
 
   // Picked before taking the lock: it only reads, and can be slow.
   let questions;
   try {
-    questions = await questionService.selectBalancedQuestions(categoryId, QUESTIONS_PER_MATCH);
+    questions = (mode && await modes.pickQuestions(mode, categoryId))
+      || await questionService.selectBalancedQuestions(categoryId, QUESTIONS_PER_MATCH);
   } catch (error) {
     if (/Insufficient/i.test(error.message)) throw errors.thinCategory();
     throw error;
+  }
+  if (roulette) {
+    categoryId = questions[0].categoryId;
+    category = { id: null, name: modes.MODES.roulette.name };
   }
 
   const startedAt = new Date();
@@ -167,6 +187,9 @@ async function startMatch(humanId, { opponentKey, categoryId, turns = false }) {
           isBot: true, personaKey: persona.key, nickname: persona.name, avatarUrl: persona.avatarUrl,
           // The player answers first, then the AI (lobbyService.isAiTurnMatch, brain/pacing.js).
           ...(turns ? { turns: true } : {}),
+          // A way to play (modes.js); the ladder also keeps which step this is.
+          ...(mode ? { mode } : {}),
+          ...(gate?.ladderStep != null ? { ladderStep: gate.ladderStep } : {}),
         },
       ],
       questions: questions.map((q) => q.id),
@@ -192,6 +215,9 @@ async function startMatch(humanId, { opponentKey, categoryId, turns = false }) {
     questionService.trackQuestionUsage(q.id).catch((e) => console.error('[QuizBots] Question usage not counted:', e.message));
   }
 
+  // The boss try is used once the game has really started (never fails the start).
+  if (mode) modeStarted(humanId, mode, match.id);
+
   // The AI side starts playing now. A failure here is picked up by the runtime's sweep within seconds.
   require('../runtime/runner').adopt(match.id).catch((e) => console.error(`[QuizBots] Runtime didn't pick up ${match.id} yet:`, e.message));
 
@@ -201,11 +227,31 @@ async function startMatch(humanId, { opponentKey, categoryId, turns = false }) {
     challengerId: humanId,
     startTime: startedAt,
     category: { id: category.id, name: category.name },
-    questions: questions.map((q) => ({ id: q.id, questionText: q.questionText, options: q.options, difficulty: q.difficulty })),
+    questions: questions.map((q) => ({ id: q.id, questionText: q.questionText, options: q.options, difficulty: q.difficulty, ...(roulette ? { category: q.categoryName } : {}) })),
     opponent: roster.publicPersona(persona, botUserId),
+    // Only for a way to play, so every other game's answer is as it was.
+    ...(mode ? { mode: { ...modes.publicMode(mode), ...(gate?.ladderStep != null ? { step: gate.ladderStep + 1, of: gate.ladderOf } : {}) } } : {}),
     // Only when asked for, so an older quiz app keeps the side-by-side game it knows.
     ...(turns ? { turns: { revealMs: TURN_REVEAL_MS } } : {}),
   };
+}
+
+/**
+ * Asks the climb (modules/quizClimb) whether this player can play `mode` now.
+ * Throws the error to show; returns { opponentKey?, ladderStep?, ladderOf? }.
+ */
+async function modeGate(humanId, mode) {
+  let climb;
+  try { climb = require('../../quizClimb'); } catch { throw errors.badMode(); }
+  const gate = await climb.modeGate(humanId, mode);
+  if (!gate || gate.off) throw errors.badMode();
+  if (gate.locked) throw errors.modeLocked(gate.locked);
+  if (gate.beaten) throw errors.bossBeaten();
+  if (gate.noTries) throw errors.noBossTries(gate.retryAfterSeconds);
+  return gate;
+}
+function modeStarted(humanId, mode, matchId) {
+  try { require('../../quizClimb').modeStarted(humanId, mode, matchId); } catch (error) { console.error('[QuizBots] Mode start not noted:', error.message); }
 }
 
 module.exports = { startMatch, listOpponents, limitsFor, assertOpen };

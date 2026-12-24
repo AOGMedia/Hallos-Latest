@@ -311,6 +311,7 @@ class WebSocketManager {
           this.matchRooms.set(matchId, new Set());
         }
         this.matchRooms.get(matchId).add(socket.id);
+        this.cancelCountdownFor(userId, 'matchId', matchId);
 
         socket.emit('match_joined', {
           matchId,
@@ -415,6 +416,7 @@ class WebSocketManager {
           this.tournamentRooms.set(tournamentId, new Set());
         }
         this.tournamentRooms.get(tournamentId).add(socket.id);
+        this.cancelCountdownFor(userId, 'tournamentId', tournamentId);
 
         socket.emit('tournament_joined', {
           tournamentId,
@@ -551,6 +553,12 @@ class WebSocketManager {
       } catch (error) {
         console.error(`[WebSocket] challenge_seen from ${userId} failed:`, error.message);
       }
+    });
+
+    // Quick reactions during a 1v1 game: fixed words only, checked and rate
+    // limited in modules/quizClimb/reactions.js (never throws, never touches the game).
+    socket.on('quiz_react', (data) => {
+      try { require('../modules/quizClimb/reactions').send(this, userId, data); } catch (error) { console.error('[WebSocket] quiz_react failed:', error.message); }
     });
 
     // User activity ping (when user interacts with quiz screen)
@@ -838,6 +846,12 @@ class WebSocketManager {
       }
     }
 
+    // Another tab or device of theirs still in the same game means they haven't
+    // left: closing a spare tab must never start the forfeit countdown.
+    // Still playing the match in another tab also means still in its tournament.
+    if (matchId && this.othersInRoom(this.matchRooms, matchId, socket)) { matchId = null; tournamentId = null; }
+    if (tournamentId && this.othersInRoom(this.tournamentRooms, tournamentId, socket)) tournamentId = null;
+
     // If user is in active match/tournament, start reconnection grace period.
     // Tournament participants get the longer window (see constructor comment)
     // regardless of whether they're also mid-knockout-match, since the
@@ -907,6 +921,33 @@ class WebSocketManager {
     this.tournamentRooms.forEach((sockets, tournamentId) => {
       sockets.delete(socket.id);
     });
+  }
+
+  /** Whether another live socket of the same person is still in this room. */
+  othersInRoom(rooms, key, socket) {
+    const ids = rooms.get(key);
+    if (!ids) return false;
+    for (const id of ids) {
+      if (id === socket.id) continue;
+      const other = this.io?.sockets?.sockets?.get(id);
+      if (other && other.connected !== false && Number(other.userId) === Number(socket.userId)) return true;
+    }
+    return false;
+  }
+
+  /**
+   * A tab that stayed open joined the game the person's closed tab was in:
+   * they're back, so the forfeit countdown stops. Only when it is for this game.
+   */
+  cancelCountdownFor(userId, field, id) {
+    const info = this.disconnectedUsers.get(userId);
+    if (!info || String(info[field]) !== String(id)) return;
+    if (this.reconnectionTimers.has(userId)) {
+      clearTimeout(this.reconnectionTimers.get(userId));
+      this.reconnectionTimers.delete(userId);
+    }
+    this.disconnectedUsers.delete(userId);
+    console.log(`[WebSocket] User ${userId} is back in ${id} from another tab; no forfeit`);
   }
 
   /**
