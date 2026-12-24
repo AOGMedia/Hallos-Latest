@@ -8,6 +8,8 @@ const quizWalletService = require('./quizWalletService');
 const answerValidationService = require('./answerValidationService');
 const suspiciousActivityService = require('./suspiciousActivityService');
 const activeUserTracker = require('./activeUserTracker');
+// Types of game between people (Category roulette, Speed round, Sudden death).
+const gameTypes = require('../modules/gameTypes');
 
 /**
  * Lobby Service
@@ -94,6 +96,42 @@ class LobbyService {
     }
   }
 
+  /**
+   * Close an open challenge and give the challenger their points back. Only
+   * one close can win: a decline, a cancel, a counter-offer and the timeout
+   * can land at the same moment, and each used to refund on its own. Returns
+   * false (nothing done) when it was no longer open. If the refund fails, the
+   * challenge is opened again so the timeout still gives the points back.
+   */
+  async _closeAndRefund(match, status) {
+    const [claimed] = await QuizMatch.update(
+      { status, completedAt: new Date() },
+      { where: { id: match.id, status: 'pending' } }
+    );
+    if (!claimed) return false;
+    const challenger = match.participants[0];
+    try {
+      await quizWalletService.refundEscrow(match.id, [
+        { userId: challenger.userId, amount: challenger.wagerAmount }
+      ]);
+    } catch (error) {
+      await QuizMatch.update({ status: 'pending', completedAt: null }, { where: { id: match.id, status } }).catch(() => {});
+      throw error;
+    }
+    return true;
+  }
+
+  /** Accepting lost the race (see acceptChallenge): the points just held come back. */
+  async _giveBackAcceptorPoints(matchId, userId, amount) {
+    try {
+      await quizWalletService.refundEscrow(matchId, [{ userId, amount }]);
+    } catch (error) {
+      // Rare (the database failing twice in a row), and the points would stay held: make it findable.
+      console.error(`[LobbyService] MONEY: could not give back ${amount} to user ${userId} for match ${matchId}:`, error.message);
+      throw error;
+    }
+  }
+
   _emitToUser(userId, event, payload) {
     try {
       const websocketManager = require('./websocketManager');
@@ -131,18 +169,24 @@ class LobbyService {
     }
   }
 
-  async createChallenge(userId, wagerAmount, categoryId, opponentId = null) {
+  async createChallenge(userId, wagerAmount, categoryId, opponentId = null, { counterOf = null, gameType = null } = {}) {
     // Validate wager amount
     if (wagerAmount < 0) {
       throw new Error('Wager amount must be non-negative');
     }
 
+    // A type of game (modules/gameTypes): free, for one player, both at its level.
+    if (gameType) {
+      await gameTypes.checkChallenge({ type: gameType, wagerAmount, challengerId: userId, opponentId });
+      if (gameType === 'roulette') categoryId = null; // a surprise category every question
+    }
+
     // Validate categoryId
-    if (!categoryId) {
+    if (!categoryId && gameType !== 'roulette') {
       throw new Error('categoryId is required. Call GET /api/quiz/categories to get valid category IDs.');
     }
     const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-    if (!uuidRegex.test(categoryId)) {
+    if (gameType !== 'roulette' && !uuidRegex.test(categoryId)) {
       throw new Error('categoryId must be a valid UUID. Call GET /api/quiz/categories to get valid category IDs.');
     }
 
@@ -188,7 +232,8 @@ class LobbyService {
           status: 'active',
           score: 0,
           completionTime: null,
-          answers: []
+          answers: [],
+          ...(gameType ? { gameType } : {})
         }
       ],
       questions: [],
@@ -234,9 +279,12 @@ class LobbyService {
           avatarUrl: challengerStats?.avatarUrl || null,
           chutaBalance: 0
         },
-        categoryName: category?.name || 'Unknown',
+        categoryName: gameType === 'roulette' ? 'Every question a surprise' : (category?.name || 'Unknown'),
         wagerAmount,
-        expiresAt: match.expiresAt
+        expiresAt: match.expiresAt,
+        // A counter-offer: the challenge of theirs it replaces.
+        ...(counterOf ? { counterOf } : {}),
+        ...(gameType ? { gameType: gameTypes.publicType(gameType) } : {})
       });
     }
 
@@ -284,8 +332,12 @@ class LobbyService {
       throw new Error('This challenge is for a specific opponent');
     }
 
+    // A type of game: both still need its level (it may have been switched off).
+    const gameType = gameTypes.ofMatch(match);
+    if (gameType) await gameTypes.checkLevels(gameType, [userId, challenger.userId]);
+
     // Guard against broken challenges with no category
-    if (!match.categoryId) {
+    if (!match.categoryId && gameType !== 'roulette') {
       await match.update({ status: 'cancelled' });
       throw new Error('This challenge is invalid (no category assigned) and has been cancelled. Please create a new challenge.');
     }
@@ -296,6 +348,12 @@ class LobbyService {
     if (!balanceCheck.sufficient) {
       throw new Error(`Insufficient balance. You have ${balanceCheck.currentBalance} Chuta, need ${wagerAmount} Chuta`);
     }
+
+    // Select questions for the match. Before any points are held: if this
+    // fails (not enough questions), nothing has to be given back.
+    const questions = (gameType && await gameTypes.questions(gameType, match.categoryId))
+      || await questionService.selectBalancedQuestions(match.categoryId, 10);
+    const questionIds = questions.map(q => q.id);
 
     // Escrow opponent's wager
     await quizWalletService.escrowFunds(userId, wagerAmount, match.id);
@@ -318,24 +376,34 @@ class LobbyService {
       }
     ]));
 
-    // Select questions for the match
-    const questions = await questionService.selectBalancedQuestions(match.categoryId, 10);
-    const questionIds = questions.map(q => q.id);
-
     // Initialize question start times — clean serialize to avoid JSONB issues
     const questionStartTimesRaw = {};
     questionIds.forEach(qId => { questionStartTimesRaw[qId] = null; });
     const questionStartTimes = JSON.parse(JSON.stringify(questionStartTimesRaw));
 
-    // Update match
-    await match.update({
-      participants,
-      questions: questionIds,
-      questionStartTimes,
-      status: 'active',
-      escrowAmount: wagerAmount * 2,
-      startedAt: new Date()
-    });
+    // Start the game only if the challenge is still open. The check at the top
+    // isn't enough on its own: a cancel, a decline, the timeout or a second tap
+    // on Accept can land while we hold the points. The game used to start
+    // anyway, after the challenger had already been refunded.
+    const startedAt = new Date();
+    let started = 0;
+    try {
+      [started] = await QuizMatch.update({
+        participants,
+        questions: questionIds,
+        questionStartTimes,
+        status: 'active',
+        escrowAmount: wagerAmount * 2,
+        startedAt
+      }, { where: { id: match.id, status: 'pending' } });
+    } catch (error) {
+      await this._giveBackAcceptorPoints(match.id, userId, wagerAmount);
+      throw error;
+    }
+    if (!started) {
+      await this._giveBackAcceptorPoints(match.id, userId, wagerAmount);
+      throw new Error('Challenge is no longer available');
+    }
 
     // Track question usage
     for (const question of questions) {
@@ -347,8 +415,10 @@ class LobbyService {
       id: q.id,
       questionText: q.questionText,
       options: q.options,
-      difficulty: q.difficulty
+      difficulty: q.difficulty,
+      ...(q.categoryName ? { category: q.categoryName } : {})
     }));
+    const typeInfo = gameType ? { mode: gameTypes.publicType(gameType) } : {};
 
     // Fetch challenger's quiz profile for the opponent to display
     const UserQuizStats = require('../models/UserQuizStats');
@@ -370,13 +440,14 @@ class LobbyService {
       websocketManager.sendOrQueue(match.challengerId, 'challenge_accepted', {
         challengeId: match.id,
         matchId: match.id,
-        startTime: match.startedAt || new Date(),
+        startTime: startedAt,
         questions: questionsForClient,
         opponent: {
           userId,
           nickname: acceptorStats?.nickname || `Player_${userId}`,
           avatarUrl: acceptorStats?.avatarUrl || null
-        }
+        },
+        ...typeInfo
       });
     } catch (wsError) {
       console.error('[LobbyService] Failed to queue challenge_accepted:', wsError.message);
@@ -410,13 +481,14 @@ class LobbyService {
       success: true,
       matchId: match.id,
       challengeId: match.id,
-      startTime: match.startedAt || new Date(),
+      startTime: startedAt,
       questions: questionsForClient,
       challenger: {
         userId: match.challengerId,
         nickname: challengerStats?.nickname || `Player_${match.challengerId}`,
         avatarUrl: challengerStats?.avatarUrl || null
-      }
+      },
+      ...typeInfo
     };
   }
 
@@ -445,16 +517,10 @@ class LobbyService {
       throw new Error('You are not the intended opponent');
     }
 
-    // Refund challenger's escrow
-    await quizWalletService.refundEscrow(match.id, [
-      { userId: challenger.userId, amount: challenger.wagerAmount }
-    ]);
-
-    // Update match status
-    await match.update({
-      status: 'cancelled',
-      completedAt: new Date()
-    });
+    // Close it and refund the challenger, once.
+    if (!(await this._closeAndRefund(match, 'cancelled'))) {
+      throw new Error('Challenge cannot be declined');
+    }
 
     // Notify challenger their challenge was declined. Durable: the challenger
     // is sitting on a blocking "waiting for opponent" modal, and their wager
@@ -501,16 +567,10 @@ class LobbyService {
 
     const participant = match.participants[0];
 
-    // Refund challenger's escrow
-    await quizWalletService.refundEscrow(match.id, [
-      { userId: participant.userId, amount: participant.wagerAmount }
-    ]);
-
-    // Update match status
-    await match.update({
-      status: 'cancelled',
-      completedAt: new Date()
-    });
+    // Close it and refund the challenger, once.
+    if (!(await this._closeAndRefund(match, 'cancelled'))) {
+      throw new Error('Challenge cannot be cancelled');
+    }
 
     // Notify opponent if it was a direct challenge. Durable so a queued
     // 'challenge_received' can't outlive the cancellation that voided it —
@@ -538,6 +598,11 @@ class LobbyService {
    * @returns {Promise<{success: boolean, counterOfferId: string}>}
    */
   async counterOffer(challengeId, userId, newWagerAmount) {
+    const amount = Number(newWagerAmount);
+    if (newWagerAmount === null || newWagerAmount === '' || !Number.isFinite(amount) || amount < 0) {
+      throw new Error('Wager amount must be non-negative');
+    }
+
     const originalMatch = await QuizMatch.findByPk(challengeId);
 
     if (!originalMatch) {
@@ -555,25 +620,73 @@ class LobbyService {
       throw new Error('Cannot counter-offer your own challenge');
     }
 
-    // Verify user balance for new wager
-    const balanceCheck = await quizWalletService.verifyBalance(userId, newWagerAmount);
-    if (!balanceCheck.sufficient) {
-      throw new Error(`Insufficient balance for counter-offer. You have ${balanceCheck.currentBalance} Chuta, need ${newWagerAmount} Chuta`);
+    // Same rule as declining: only the player it was sent to can answer it.
+    if (originalMatch.opponentId && Number(originalMatch.opponentId) !== Number(userId)) {
+      throw new Error('You are not the intended opponent');
     }
 
-    // Create new challenge with counter-offer
-    const counterMatch = await this.createChallenge(
-      userId,
-      newWagerAmount,
-      originalMatch.categoryId,
-      challenger.userId // Specific to original challenger
-    );
+    // Types of game are free, so there are no points to change.
+    if (gameTypes.ofMatch(originalMatch)) {
+      throw new Error('This game is free, so there are no points to change. Accept it or decline it.');
+    }
 
-    // Mark original challenge as countered (cancelled and replaced by counter-offer)
-    await originalMatch.update({
-      status: 'cancelled',
-      counterOfferId: counterMatch.challengeId
+    // Verify user balance for new wager
+    const balanceCheck = await quizWalletService.verifyBalance(userId, amount);
+    if (!balanceCheck.sufficient) {
+      throw new Error(`Insufficient balance for counter-offer. You have ${balanceCheck.currentBalance} Chuta, need ${amount} Chuta`);
+    }
+
+    // Check the challenger can still get the counter before closing anything,
+    // so their challenge isn't closed for a counter that can't be sent.
+    if (!(await activeUserTracker.isUserActive(challenger.userId))) {
+      throw new Error('This player is not currently online. You can only invite players who are online.');
+    }
+    const otherMatch = await QuizMatch.findOne({
+      attributes: ['id'],
+      where: {
+        id: { [Op.ne]: originalMatch.id },
+        status: { [Op.in]: ['active', 'pending'] },
+        [Op.or]: [
+          { challengerId: challenger.userId },
+          sequelize.literal(`participants @> '[{"userId": ${Number(challenger.userId)}}]'`)
+        ]
+      }
     });
+    if (otherMatch) {
+      throw new Error('This player is already in a match. Please choose another player.');
+    }
+
+    // Close the original first, and give the challenger their points back, the
+    // same way a decline does. Only one closing can win: if a decline, a timeout
+    // or another counter got there first, nothing is refunded twice.
+    // (It also has to be closed before the counter is sent: while it was still
+    // open, the challenger counted as busy and every counter-offer was refused.)
+    if (!(await this._closeAndRefund(originalMatch, 'cancelled'))) {
+      throw new Error('Challenge is no longer available');
+    }
+    this._closeOnAllScreens(userId, originalMatch.id);
+
+    // Send the counter-offer back to the challenger, as a challenge of its own.
+    let counterMatch;
+    try {
+      counterMatch = await this.createChallenge(
+        userId,
+        amount,
+        originalMatch.categoryId,
+        challenger.userId,
+        { counterOf: originalMatch.id }
+      );
+    } catch (error) {
+      // The counter couldn't be sent (they went offline, the balance changed…).
+      // Their challenge is already closed and refunded: tell them it was declined.
+      this._emitToUserDurable(challenger.userId, 'challenge_declined', {
+        challengeId: originalMatch.id,
+        refundAmount: challenger.wagerAmount
+      });
+      throw error;
+    }
+
+    await originalMatch.update({ counterOfferId: counterMatch.challengeId }).catch(() => {});
 
     // Notify original challenger about the counter-offer
     const UserQuizStats = require('../models/UserQuizStats');
@@ -583,14 +696,18 @@ class LobbyService {
     // also actionable — they need to see it to accept or reject it.
     this._emitToUserDurable(challenger.userId, 'challenge_counter', {
       challengeId: counterMatch.challengeId,
-      newWagerAmount,
+      // The challenge of theirs it answers, so their screen knows it's for them.
+      originalChallengeId: originalMatch.id,
+      newWagerAmount: amount,
+      refundAmount: challenger.wagerAmount,
       opponentNickname: counterStats?.nickname || `Player_${userId}`
     });
 
     return {
       success: true,
       counterOfferId: counterMatch.challengeId,
-      newWagerAmount
+      newWagerAmount: amount,
+      expiresAt: counterMatch.expiresAt
     };
   }
 
@@ -726,6 +843,9 @@ class LobbyService {
       const modes = aiTurns ? require('../modules/quizBots/modes') : null;
       const mode = modes ? modes.modeOf(match) : null;
       if (mode && isCorrect) pointsEarned = modes.points(mode, { difficulty: question.difficulty, seconds: adjustedTime, normal: pointsEarned });
+      // The same types between people (modules/gameTypes); normal games have none.
+      const gameType = aiTurns ? null : gameTypes.ofMatch(match);
+      if (gameType && isCorrect) pointsEarned = gameTypes.points(gameType, { difficulty: question.difficulty, seconds: adjustedTime, normal: pointsEarned });
 
       // Record answer
       const answer = await QuizMatchAnswer.create({
@@ -763,7 +883,8 @@ class LobbyService {
         p => p.answers.length === match.questions.length
       );
       // Sudden death: it ends as soon as only one of the two misses a question.
-      const decided = mode ? modes.endsNow(mode, { isCorrect, otherAnswer }) : false;
+      const decided = mode ? modes.endsNow(mode, { isCorrect, otherAnswer })
+        : gameType ? gameTypes.endsNow(gameType, { isCorrect, otherAnswer }) : false;
 
       // Defer side-effects (socket emissions and endMatch) until after transaction commits
       setTimeout(async () => {
@@ -903,6 +1024,12 @@ class LobbyService {
         const modes = require('../modules/quizBots/modes');
         const mode = modes.modeOf(match);
         const decided = mode ? modes.winner(mode, match, answersBy) : null;
+        if (decided != null) winnerId = decided;
+      }
+      // The same for the types of game between people (modules/gameTypes).
+      const gameType = gameTypes.ofMatch(match);
+      if (gameType) {
+        const decided = gameTypes.winner(gameType, match, answersBy);
         if (decided != null) winnerId = decided;
       }
 
@@ -1126,16 +1253,10 @@ class LobbyService {
 
     const challenger = match.participants[0];
 
-    // Refund challenger's escrow
-    await quizWalletService.refundEscrow(match.id, [
-      { userId: challenger.userId, amount: challenger.wagerAmount }
-    ]);
-
-    // Update match status
-    await match.update({
-      status: 'expired',
-      completedAt: new Date()
-    });
+    // Close it and refund the challenger, once.
+    if (!(await this._closeAndRefund(match, 'expired'))) {
+      return;
+    }
 
     // Notify challenger their challenge timed out
     this._emitToUser(challenger.userId, 'challenge_timeout', {
@@ -1234,8 +1355,10 @@ class LobbyService {
     const challenges = rows.map(match => {
       const challenger = statsMap[match.challengerId];
       const wagerAmount = match.participants?.[0]?.wagerAmount ?? match.escrowAmount ?? 0;
+      const gameType = gameTypes.ofMatch(match);
 
       return {
+        ...(gameType ? { gameType: gameTypes.publicType(gameType) } : {}),
         id: match.id,
         challengerId: match.challengerId,
         challengerNickname: challenger?.nickname || `Player_${match.challengerId}`,
@@ -1245,7 +1368,7 @@ class LobbyService {
         opponentId: match.opponentId || null,
         wagerAmount,
         categoryId: match.categoryId,
-        categoryName: categoryMap[match.categoryId] || 'Unknown',
+        categoryName: gameType === 'roulette' ? 'Every question a surprise' : (categoryMap[match.categoryId] || 'Unknown'),
         status: match.status,
         createdAt: match.createdAt,
         expiresAt: match.expiresAt
@@ -1350,8 +1473,10 @@ class LobbyService {
     });
     // AI players have no quiz profile; their name and picture travel with the match.
     const opponentEntry = match.participants.find(p => p.userId === opponentId) || {};
+    const typeInfo = await gameTypes.resumeInfo(match, questionsForClient);
 
     return {
+      ...typeInfo,
       matchId: match.id,
       challengeId: match.id,
       challengerId: match.challengerId, // <-- CRITICAL FIX: Frontend needs this to assign scores!

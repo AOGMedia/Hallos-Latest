@@ -127,4 +127,5 @@ async function stopServer() {
 
 const serverLog = () => (fs.existsSync(LOG_FILE) ? fs.readFileSync(LOG_FILE, 'utf8') : '');
 
-module.exports = { startServer, stopServer, serverLog, LOG_FILE };
+// serverEnv is also used by scripts/local (the local test server).
+module.exports = { startServer, stopServer, serverLog, LOG_FILE, serverEnv };

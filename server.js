@@ -241,6 +241,8 @@ app.use('/api/quiz/notifications', quizNotify.router);
 app.use('/api/quiz/clubs', quizClubs.router);
 // Missions, streak, chests and XP (modules/quizClimb). Same reason to mount it first.
 app.use('/api/quiz/climb', quizClimb.router);
+// Types of game between people (modules/gameTypes). Same reason to mount it first.
+app.use('/api/quiz/game-types', require('./modules/gameTypes/routes'));
 app.use('/api/quiz', quizRoutes);
 app.use('/api/freebies', freebieRoutes);
 app.use('/api/coupons', couponRoutes);

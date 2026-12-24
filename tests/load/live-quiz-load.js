@@ -8,7 +8,7 @@
  * integration test helpers, which refuse any database that isn't local and
  * named "...test...", and blank every real key.
  *
- *   INTEGRATION_DB_PORT=55433 INTEGRATION_DB_PASSWORD=... node tests/load/live-quiz-load.js
+ *   INTEGRATION_DB_PORT=15433 INTEGRATION_DB_PASSWORD=... node tests/load/live-quiz-load.js
  *
  * Knobs (environment):
  *   LOAD_QUIZZES=6          quizzes live at once
