@@ -183,6 +183,7 @@ class MatchActor {
         await this.refreshProgress().catch(() => {});
       } else {
         this.retries += 1;
+        require('../services/refusals').noteAiFailed();
         console.error(`[QuizBots] Answer for ${this.matchId} failed (try ${this.retries}):`, message);
         if (this.retries >= MAX_RETRIES) await this.refreshProgress().catch(() => {});
         this.busy = false;

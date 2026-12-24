@@ -280,6 +280,7 @@ exports.submitAnswer = async (req, res) => {
     return res.status(200).json(result);
   } catch (error) {
     console.error('[Quiz Lobby Controller] Submit answer (REST) error:', error);
+    require('../modules/quizBots/services/refusals').noteRefused(error.message);
     return res.status(500).json({
       success: false,
       message: error.message || 'Failed to submit answer'

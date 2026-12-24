@@ -344,6 +344,7 @@ class WebSocketManager {
         const limitRes = await quizRateLimiter.checkLimit(`quiz:ratelimit:answer:${userId}`, 30, 10);
         console.log(`[QuizWS] Answer Submission - User: ${userId}, Allowed: ${limitRes.allowed}`);
         if (!limitRes.allowed) {
+          require('../modules/quizBots/services/refusals').noteRefused('Too many answer submissions. Please slow down.');
           socket.emit('error', {
             code: 'RATE_LIMIT_EXCEEDED',
             message: 'Too many answer submissions. Please slow down.',
@@ -378,6 +379,8 @@ class WebSocketManager {
         console.log(`[WebSocket] User ${userId} answered question ${questionId} in match ${matchId}`);
       } catch (error) {
         console.error('[WebSocket] Submit answer error:', error);
+        // Counted for the staff health view (admin: Quiz > AI players).
+        require('../modules/quizBots/services/refusals').noteRefused(error.message);
         socket.emit('error', {
           code: 'SUBMIT_ANSWER_ERROR',
           message: error.message,
@@ -478,6 +481,7 @@ class WebSocketManager {
         console.log(`[WebSocket] User ${userId} answered tournament question ${questionId} (correct: ${result.correct})`);
       } catch (error) {
         console.error('[WebSocket] Submit tournament answer error:', error);
+        require('../modules/quizBots/services/refusals').noteRefused(error.message);
         socket.emit('error', {
           code: 'SUBMIT_TOURNAMENT_ANSWER_ERROR',
           message: error.message
