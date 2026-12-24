@@ -8,6 +8,8 @@ const quizWalletService = require('./quizWalletService');
 const answerValidationService = require('./answerValidationService');
 const suspiciousActivityService = require('./suspiciousActivityService');
 const activeUserTracker = require('./activeUserTracker');
+// Types of game between people (Category roulette, Speed round, Sudden death).
+const gameTypes = require('../modules/gameTypes');
 
 /**
  * Lobby Service
@@ -167,18 +169,24 @@ class LobbyService {
     }
   }
 
-  async createChallenge(userId, wagerAmount, categoryId, opponentId = null, { counterOf = null } = {}) {
+  async createChallenge(userId, wagerAmount, categoryId, opponentId = null, { counterOf = null, gameType = null } = {}) {
     // Validate wager amount
     if (wagerAmount < 0) {
       throw new Error('Wager amount must be non-negative');
     }
 
+    // A type of game (modules/gameTypes): free, for one player, both at its level.
+    if (gameType) {
+      await gameTypes.checkChallenge({ type: gameType, wagerAmount, challengerId: userId, opponentId });
+      if (gameType === 'roulette') categoryId = null; // a surprise category every question
+    }
+
     // Validate categoryId
-    if (!categoryId) {
+    if (!categoryId && gameType !== 'roulette') {
       throw new Error('categoryId is required. Call GET /api/quiz/categories to get valid category IDs.');
     }
     const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-    if (!uuidRegex.test(categoryId)) {
+    if (gameType !== 'roulette' && !uuidRegex.test(categoryId)) {
       throw new Error('categoryId must be a valid UUID. Call GET /api/quiz/categories to get valid category IDs.');
     }
 
@@ -224,7 +232,8 @@ class LobbyService {
           status: 'active',
           score: 0,
           completionTime: null,
-          answers: []
+          answers: [],
+          ...(gameType ? { gameType } : {})
         }
       ],
       questions: [],
@@ -270,11 +279,12 @@ class LobbyService {
           avatarUrl: challengerStats?.avatarUrl || null,
           chutaBalance: 0
         },
-        categoryName: category?.name || 'Unknown',
+        categoryName: gameType === 'roulette' ? 'Every question a surprise' : (category?.name || 'Unknown'),
         wagerAmount,
         expiresAt: match.expiresAt,
         // A counter-offer: the challenge of theirs it replaces.
-        ...(counterOf ? { counterOf } : {})
+        ...(counterOf ? { counterOf } : {}),
+        ...(gameType ? { gameType: gameTypes.publicType(gameType) } : {})
       });
     }
 
@@ -322,8 +332,12 @@ class LobbyService {
       throw new Error('This challenge is for a specific opponent');
     }
 
+    // A type of game: both still need its level (it may have been switched off).
+    const gameType = gameTypes.ofMatch(match);
+    if (gameType) await gameTypes.checkLevels(gameType, [userId, challenger.userId]);
+
     // Guard against broken challenges with no category
-    if (!match.categoryId) {
+    if (!match.categoryId && gameType !== 'roulette') {
       await match.update({ status: 'cancelled' });
       throw new Error('This challenge is invalid (no category assigned) and has been cancelled. Please create a new challenge.');
     }
@@ -337,7 +351,8 @@ class LobbyService {
 
     // Select questions for the match. Before any points are held: if this
     // fails (not enough questions), nothing has to be given back.
-    const questions = await questionService.selectBalancedQuestions(match.categoryId, 10);
+    const questions = (gameType && await gameTypes.questions(gameType, match.categoryId))
+      || await questionService.selectBalancedQuestions(match.categoryId, 10);
     const questionIds = questions.map(q => q.id);
 
     // Escrow opponent's wager
@@ -400,8 +415,10 @@ class LobbyService {
       id: q.id,
       questionText: q.questionText,
       options: q.options,
-      difficulty: q.difficulty
+      difficulty: q.difficulty,
+      ...(q.categoryName ? { category: q.categoryName } : {})
     }));
+    const typeInfo = gameType ? { mode: gameTypes.publicType(gameType) } : {};
 
     // Fetch challenger's quiz profile for the opponent to display
     const UserQuizStats = require('../models/UserQuizStats');
@@ -429,7 +446,8 @@ class LobbyService {
           userId,
           nickname: acceptorStats?.nickname || `Player_${userId}`,
           avatarUrl: acceptorStats?.avatarUrl || null
-        }
+        },
+        ...typeInfo
       });
     } catch (wsError) {
       console.error('[LobbyService] Failed to queue challenge_accepted:', wsError.message);
@@ -469,7 +487,8 @@ class LobbyService {
         userId: match.challengerId,
         nickname: challengerStats?.nickname || `Player_${match.challengerId}`,
         avatarUrl: challengerStats?.avatarUrl || null
-      }
+      },
+      ...typeInfo
     };
   }
 
@@ -604,6 +623,11 @@ class LobbyService {
     // Same rule as declining: only the player it was sent to can answer it.
     if (originalMatch.opponentId && Number(originalMatch.opponentId) !== Number(userId)) {
       throw new Error('You are not the intended opponent');
+    }
+
+    // Types of game are free, so there are no points to change.
+    if (gameTypes.ofMatch(originalMatch)) {
+      throw new Error('This game is free, so there are no points to change. Accept it or decline it.');
     }
 
     // Verify user balance for new wager
@@ -819,6 +843,9 @@ class LobbyService {
       const modes = aiTurns ? require('../modules/quizBots/modes') : null;
       const mode = modes ? modes.modeOf(match) : null;
       if (mode && isCorrect) pointsEarned = modes.points(mode, { difficulty: question.difficulty, seconds: adjustedTime, normal: pointsEarned });
+      // The same types between people (modules/gameTypes); normal games have none.
+      const gameType = aiTurns ? null : gameTypes.ofMatch(match);
+      if (gameType && isCorrect) pointsEarned = gameTypes.points(gameType, { difficulty: question.difficulty, seconds: adjustedTime, normal: pointsEarned });
 
       // Record answer
       const answer = await QuizMatchAnswer.create({
@@ -856,7 +883,8 @@ class LobbyService {
         p => p.answers.length === match.questions.length
       );
       // Sudden death: it ends as soon as only one of the two misses a question.
-      const decided = mode ? modes.endsNow(mode, { isCorrect, otherAnswer }) : false;
+      const decided = mode ? modes.endsNow(mode, { isCorrect, otherAnswer })
+        : gameType ? gameTypes.endsNow(gameType, { isCorrect, otherAnswer }) : false;
 
       // Defer side-effects (socket emissions and endMatch) until after transaction commits
       setTimeout(async () => {
@@ -996,6 +1024,12 @@ class LobbyService {
         const modes = require('../modules/quizBots/modes');
         const mode = modes.modeOf(match);
         const decided = mode ? modes.winner(mode, match, answersBy) : null;
+        if (decided != null) winnerId = decided;
+      }
+      // The same for the types of game between people (modules/gameTypes).
+      const gameType = gameTypes.ofMatch(match);
+      if (gameType) {
+        const decided = gameTypes.winner(gameType, match, answersBy);
         if (decided != null) winnerId = decided;
       }
 
@@ -1321,8 +1355,10 @@ class LobbyService {
     const challenges = rows.map(match => {
       const challenger = statsMap[match.challengerId];
       const wagerAmount = match.participants?.[0]?.wagerAmount ?? match.escrowAmount ?? 0;
+      const gameType = gameTypes.ofMatch(match);
 
       return {
+        ...(gameType ? { gameType: gameTypes.publicType(gameType) } : {}),
         id: match.id,
         challengerId: match.challengerId,
         challengerNickname: challenger?.nickname || `Player_${match.challengerId}`,
@@ -1332,7 +1368,7 @@ class LobbyService {
         opponentId: match.opponentId || null,
         wagerAmount,
         categoryId: match.categoryId,
-        categoryName: categoryMap[match.categoryId] || 'Unknown',
+        categoryName: gameType === 'roulette' ? 'Every question a surprise' : (categoryMap[match.categoryId] || 'Unknown'),
         status: match.status,
         createdAt: match.createdAt,
         expiresAt: match.expiresAt
@@ -1437,8 +1473,10 @@ class LobbyService {
     });
     // AI players have no quiz profile; their name and picture travel with the match.
     const opponentEntry = match.participants.find(p => p.userId === opponentId) || {};
+    const typeInfo = await gameTypes.resumeInfo(match, questionsForClient);
 
     return {
+      ...typeInfo,
       matchId: match.id,
       challengeId: match.id,
       challengerId: match.challengerId, // <-- CRITICAL FIX: Frontend needs this to assign scores!
