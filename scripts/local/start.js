@@ -19,8 +19,10 @@ const os = require('os');
 const path = require('path');
 
 const ROOT = path.resolve(__dirname, '..', '..');
-const PG = { name: 'hallos-local-pg', port: 55433, image: 'postgres:16-alpine', volume: 'hallos-local-pg' };
-const REDIS = { name: 'hallos-local-redis', port: 56380, image: 'redis:7-alpine' };
+// Ports below 49152: Windows reserves blocks of the higher ones (Hyper-V,
+// WSL) and the blocks move after a restart, which once took the old 55433.
+const PG = { name: 'hallos-local-pg', port: 15433, image: 'postgres:16-alpine', volume: 'hallos-local-pg' };
+const REDIS = { name: 'hallos-local-redis', port: 16380, image: 'redis:7-alpine' };
 const DB_NAME = 'hallos_local_test'; // must contain "test" for the safety check
 const API_PORT = 18100;
 const APP_URL = 'http://localhost:8090'; // hallos-quiz `npm run dev:local`
@@ -54,8 +56,24 @@ function containerState(name) {
   }
 }
 
+/** The host port a container was made with, or null. */
+function hostPort(name) {
+  try {
+    const ports = JSON.parse(docker(['inspect', '-f', '{{json .HostConfig.PortBindings}}', name]));
+    const first = Object.values(ports || {})[0];
+    return first && first[0] ? Number(first[0].HostPort) : null;
+  } catch {
+    return null;
+  }
+}
+
 function ensureContainer(c, runArgs, command = []) {
-  const state = containerState(c.name);
+  let state = containerState(c.name);
+  // Made with an older port: make it again. The data is in the volume, so it stays.
+  if (state !== 'missing' && hostPort(c.name) !== c.port) {
+    docker(['rm', '-f', c.name]);
+    state = 'missing';
+  }
   if (state === 'running') return;
   if (state === 'stopped') docker(['start', c.name]);
   else docker(['run', '-d', '--name', c.name, ...runArgs, c.image, ...command]);

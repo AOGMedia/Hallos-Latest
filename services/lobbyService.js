@@ -94,6 +94,31 @@ class LobbyService {
     }
   }
 
+  /**
+   * Close an open challenge and give the challenger their points back. Only
+   * one close can win: a decline, a cancel, a counter-offer and the timeout
+   * can land at the same moment, and each used to refund on its own. Returns
+   * false (nothing done) when it was no longer open. If the refund fails, the
+   * challenge is opened again so the timeout still gives the points back.
+   */
+  async _closeAndRefund(match, status) {
+    const [claimed] = await QuizMatch.update(
+      { status, completedAt: new Date() },
+      { where: { id: match.id, status: 'pending' } }
+    );
+    if (!claimed) return false;
+    const challenger = match.participants[0];
+    try {
+      await quizWalletService.refundEscrow(match.id, [
+        { userId: challenger.userId, amount: challenger.wagerAmount }
+      ]);
+    } catch (error) {
+      await QuizMatch.update({ status: 'pending', completedAt: null }, { where: { id: match.id, status } }).catch(() => {});
+      throw error;
+    }
+    return true;
+  }
+
   _emitToUser(userId, event, payload) {
     try {
       const websocketManager = require('./websocketManager');
@@ -131,7 +156,7 @@ class LobbyService {
     }
   }
 
-  async createChallenge(userId, wagerAmount, categoryId, opponentId = null) {
+  async createChallenge(userId, wagerAmount, categoryId, opponentId = null, { counterOf = null } = {}) {
     // Validate wager amount
     if (wagerAmount < 0) {
       throw new Error('Wager amount must be non-negative');
@@ -236,7 +261,9 @@ class LobbyService {
         },
         categoryName: category?.name || 'Unknown',
         wagerAmount,
-        expiresAt: match.expiresAt
+        expiresAt: match.expiresAt,
+        // A counter-offer: the challenge of theirs it replaces.
+        ...(counterOf ? { counterOf } : {})
       });
     }
 
@@ -445,16 +472,10 @@ class LobbyService {
       throw new Error('You are not the intended opponent');
     }
 
-    // Refund challenger's escrow
-    await quizWalletService.refundEscrow(match.id, [
-      { userId: challenger.userId, amount: challenger.wagerAmount }
-    ]);
-
-    // Update match status
-    await match.update({
-      status: 'cancelled',
-      completedAt: new Date()
-    });
+    // Close it and refund the challenger, once.
+    if (!(await this._closeAndRefund(match, 'cancelled'))) {
+      throw new Error('Challenge cannot be declined');
+    }
 
     // Notify challenger their challenge was declined. Durable: the challenger
     // is sitting on a blocking "waiting for opponent" modal, and their wager
@@ -501,16 +522,10 @@ class LobbyService {
 
     const participant = match.participants[0];
 
-    // Refund challenger's escrow
-    await quizWalletService.refundEscrow(match.id, [
-      { userId: participant.userId, amount: participant.wagerAmount }
-    ]);
-
-    // Update match status
-    await match.update({
-      status: 'cancelled',
-      completedAt: new Date()
-    });
+    // Close it and refund the challenger, once.
+    if (!(await this._closeAndRefund(match, 'cancelled'))) {
+      throw new Error('Challenge cannot be cancelled');
+    }
 
     // Notify opponent if it was a direct challenge. Durable so a queued
     // 'challenge_received' can't outlive the cancellation that voided it —
@@ -538,6 +553,11 @@ class LobbyService {
    * @returns {Promise<{success: boolean, counterOfferId: string}>}
    */
   async counterOffer(challengeId, userId, newWagerAmount) {
+    const amount = Number(newWagerAmount);
+    if (newWagerAmount === null || newWagerAmount === '' || !Number.isFinite(amount) || amount < 0) {
+      throw new Error('Wager amount must be non-negative');
+    }
+
     const originalMatch = await QuizMatch.findByPk(challengeId);
 
     if (!originalMatch) {
@@ -555,25 +575,68 @@ class LobbyService {
       throw new Error('Cannot counter-offer your own challenge');
     }
 
-    // Verify user balance for new wager
-    const balanceCheck = await quizWalletService.verifyBalance(userId, newWagerAmount);
-    if (!balanceCheck.sufficient) {
-      throw new Error(`Insufficient balance for counter-offer. You have ${balanceCheck.currentBalance} Chuta, need ${newWagerAmount} Chuta`);
+    // Same rule as declining: only the player it was sent to can answer it.
+    if (originalMatch.opponentId && Number(originalMatch.opponentId) !== Number(userId)) {
+      throw new Error('You are not the intended opponent');
     }
 
-    // Create new challenge with counter-offer
-    const counterMatch = await this.createChallenge(
-      userId,
-      newWagerAmount,
-      originalMatch.categoryId,
-      challenger.userId // Specific to original challenger
-    );
+    // Verify user balance for new wager
+    const balanceCheck = await quizWalletService.verifyBalance(userId, amount);
+    if (!balanceCheck.sufficient) {
+      throw new Error(`Insufficient balance for counter-offer. You have ${balanceCheck.currentBalance} Chuta, need ${amount} Chuta`);
+    }
 
-    // Mark original challenge as countered (cancelled and replaced by counter-offer)
-    await originalMatch.update({
-      status: 'cancelled',
-      counterOfferId: counterMatch.challengeId
+    // Check the challenger can still get the counter before closing anything,
+    // so their challenge isn't closed for a counter that can't be sent.
+    if (!(await activeUserTracker.isUserActive(challenger.userId))) {
+      throw new Error('This player is not currently online. You can only invite players who are online.');
+    }
+    const otherMatch = await QuizMatch.findOne({
+      attributes: ['id'],
+      where: {
+        id: { [Op.ne]: originalMatch.id },
+        status: { [Op.in]: ['active', 'pending'] },
+        [Op.or]: [
+          { challengerId: challenger.userId },
+          sequelize.literal(`participants @> '[{"userId": ${Number(challenger.userId)}}]'`)
+        ]
+      }
     });
+    if (otherMatch) {
+      throw new Error('This player is already in a match. Please choose another player.');
+    }
+
+    // Close the original first, and give the challenger their points back, the
+    // same way a decline does. Only one closing can win: if a decline, a timeout
+    // or another counter got there first, nothing is refunded twice.
+    // (It also has to be closed before the counter is sent: while it was still
+    // open, the challenger counted as busy and every counter-offer was refused.)
+    if (!(await this._closeAndRefund(originalMatch, 'cancelled'))) {
+      throw new Error('Challenge is no longer available');
+    }
+    this._closeOnAllScreens(userId, originalMatch.id);
+
+    // Send the counter-offer back to the challenger, as a challenge of its own.
+    let counterMatch;
+    try {
+      counterMatch = await this.createChallenge(
+        userId,
+        amount,
+        originalMatch.categoryId,
+        challenger.userId,
+        { counterOf: originalMatch.id }
+      );
+    } catch (error) {
+      // The counter couldn't be sent (they went offline, the balance changed…).
+      // Their challenge is already closed and refunded: tell them it was declined.
+      this._emitToUserDurable(challenger.userId, 'challenge_declined', {
+        challengeId: originalMatch.id,
+        refundAmount: challenger.wagerAmount
+      });
+      throw error;
+    }
+
+    await originalMatch.update({ counterOfferId: counterMatch.challengeId }).catch(() => {});
 
     // Notify original challenger about the counter-offer
     const UserQuizStats = require('../models/UserQuizStats');
@@ -583,14 +646,18 @@ class LobbyService {
     // also actionable — they need to see it to accept or reject it.
     this._emitToUserDurable(challenger.userId, 'challenge_counter', {
       challengeId: counterMatch.challengeId,
-      newWagerAmount,
+      // The challenge of theirs it answers, so their screen knows it's for them.
+      originalChallengeId: originalMatch.id,
+      newWagerAmount: amount,
+      refundAmount: challenger.wagerAmount,
       opponentNickname: counterStats?.nickname || `Player_${userId}`
     });
 
     return {
       success: true,
       counterOfferId: counterMatch.challengeId,
-      newWagerAmount
+      newWagerAmount: amount,
+      expiresAt: counterMatch.expiresAt
     };
   }
 
@@ -1126,16 +1193,10 @@ class LobbyService {
 
     const challenger = match.participants[0];
 
-    // Refund challenger's escrow
-    await quizWalletService.refundEscrow(match.id, [
-      { userId: challenger.userId, amount: challenger.wagerAmount }
-    ]);
-
-    // Update match status
-    await match.update({
-      status: 'expired',
-      completedAt: new Date()
-    });
+    // Close it and refund the challenger, once.
+    if (!(await this._closeAndRefund(match, 'expired'))) {
+      return;
+    }
 
     // Notify challenger their challenge timed out
     this._emitToUser(challenger.userId, 'challenge_timeout', {
