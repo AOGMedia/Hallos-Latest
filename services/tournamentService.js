@@ -731,6 +731,8 @@ class TournamentService {
         totalRounds,
         startTime: tournament.startTime
       }, activeParticipants.map(p => p.userId));
+      // The bell (never throws).
+      require('../modules/quizNotify').safely('tournamentStarted', { userIds: activeParticipants.map(p => p.userId), name: tournament.name || tournament.title });
     } catch (e) {
       console.error('[TournamentService] broadcastTournamentStarted failed:', e.message);
     }
@@ -1664,6 +1666,8 @@ class TournamentService {
 
       if (prizeAmount > 0) {
         await quizWalletService.awardTournamentPrize(participant.userId, prizeAmount, tournamentId, prize.placement);
+        // The bell (never throws).
+        require('../modules/quizNotify').safely('tournamentPrize', { userId: participant.userId, name: tournament.name || tournament.title, placement: prize.placement, amount: prizeAmount });
       }
 
       // Every non-winner placement (2nd, 3rd) used to keep `participant.status`

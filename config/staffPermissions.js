@@ -129,6 +129,15 @@ const PERMISSION_GROUPS = [
     ],
   },
   {
+    key: 'marketplace',
+    label: 'Marketplace',
+    permissions: [
+      { code: 'marketplace.view', label: 'See stores, offers, orders and held payments' },
+      { code: 'marketplace.sellers', label: 'Approve, reject, suspend and reinstate stores', risky: true },
+      { code: 'marketplace.disputes', label: 'Decide held payments: release to the seller, refund the buyer, or split', risky: true },
+    ],
+  },
+  {
     key: 'blog',
     label: 'Blog',
     permissions: [

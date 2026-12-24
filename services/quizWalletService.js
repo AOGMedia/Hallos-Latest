@@ -671,7 +671,7 @@ class QuizWalletService {
         throw new Error('Transaction would result in negative balance');
       }
 
-      return ChutaCoinTransaction.create({
+      const row = await ChutaCoinTransaction.create({
         userId,
         type,
         amount,
@@ -680,6 +680,16 @@ class QuizWalletService {
         status: 'completed',
         description: metadata.description || null
       }, { transaction: t });
+
+      // Morgan clubs follow the MP held: look again once this money is saved.
+      // Never part of the money movement itself, and can't fail it.
+      try {
+        if (typeof t.afterCommit === 'function') t.afterCommit(() => require('../modules/quizClubs').changed(userId));
+      } catch (e) {
+        console.error('[QuizWallet] Club check could not be queued:', e.message);
+      }
+
+      return row;
     };
 
     return transaction ? run(transaction) : sequelize.transaction(run);

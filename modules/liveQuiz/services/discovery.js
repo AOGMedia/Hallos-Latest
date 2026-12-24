@@ -211,9 +211,66 @@ async function show(user, showId) {
   };
 }
 
+/**
+ * The people who won the most prize money in quiz classes lately, for the
+ * "Last week's winners" panel on the quiz classes page. Prizes only (places,
+ * correct-answer bonuses, team prizes), never a host's returned rewards or
+ * entry fees. Test players never get payouts, so they never show. Names are
+ * shortened to a first name and initial. Cached for a minute: every visitor
+ * sees the same list.
+ */
+const WINNER_KINDS = ['position', 'per_correct', 'team_pool'];
+const WINNERS_DAYS = 7;
+const WINNERS_LIMIT = 3;
+const WINNERS_TTL_MS = 60_000;
+let winnersCache = { at: 0, items: null };
+
+/** "Chioma E." from "Chioma" and "Eze". */
+function shortName(first, last) {
+  const f = String(first || '').trim();
+  const l = String(last || '').trim();
+  if (!f) return l ? `${l.slice(0, 1).toUpperCase()}.` : 'Hallos player';
+  return l ? `${f} ${l.slice(0, 1).toUpperCase()}.` : f;
+}
+
+async function winners(user) {
+  store.assertReady();
+  const base = { days: WINNERS_DAYS, pointsShort: setting('currency_short') };
+  if (!(await canSee(user))) return { ...base, items: [] };
+  if (winnersCache.items && Date.now() - winnersCache.at < WINNERS_TTL_MS) return { ...base, items: winnersCache.items };
+
+  const rows = await store.select(
+    `SELECT p.user_id, u.firstname, u.lastname, u.social_links,
+            SUM(p.points) AS points, COUNT(DISTINCT p.episode_id)::int AS quizzes, MIN(p.created_at) AS first_at
+       FROM live_quiz_payouts p
+       JOIN "Users" u ON u.id = p.user_id
+      WHERE p.kind IN (:kinds) AND p.created_at >= NOW() - (:days * INTERVAL '1 day')
+      GROUP BY p.user_id, u.firstname, u.lastname, u.social_links
+     HAVING SUM(p.points) > 0
+      ORDER BY SUM(p.points) DESC, MIN(p.created_at) ASC
+      LIMIT :limit`,
+    { kinds: WINNER_KINDS, days: WINNERS_DAYS, limit: WINNERS_LIMIT }
+  );
+  const items = rows.map((r, i) => ({
+    rank: i + 1,
+    userId: Number(r.user_id),
+    name: shortName(r.firstname, r.lastname),
+    avatarUrl: avatarUrlOf({ socialLinks: r.social_links }),
+    points: Math.round(num(r.points) * 100) / 100,
+    quizzes: num(r.quizzes),
+  }));
+  winnersCache = { at: Date.now(), items };
+  return { ...base, items };
+}
+
+/** Tests: forget the cached winners. */
+function resetWinnersCache() {
+  winnersCache = { at: 0, items: null };
+}
+
 /** For signed-in routes: 403 while quiz classes aren't open to this person. */
 async function assertCanSee(user) {
   if (!(await canSee(user))) throw new LiveQuizError(403, 'Quiz classes aren’t open yet. Check back soon.');
 }
 
-module.exports = { list, detail, show, canSee, assertCanSee };
+module.exports = { list, detail, show, winners, resetWinnersCache, shortName, canSee, assertCanSee };

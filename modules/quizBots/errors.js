@@ -33,6 +33,11 @@ const errors = {
   thinCategory: () => new QuizBotError(422, 'THIN_CATEGORY', 'This category doesn’t have enough questions yet. Pick another one.'),
   matchNotFound: () => new QuizBotError(404, 'MATCH_NOT_FOUND', 'We couldn’t find that game.'),
   stillPlaying: () => new QuizBotError(409, 'STILL_PLAYING', 'The game is still going. Results show when it ends.'),
+  // Ways to play (modes.js)
+  badMode: () => new QuizBotError(400, 'BAD_MODE', 'That way to play isn’t available. Pick another one.'),
+  modeLocked: (level) => new QuizBotError(403, 'MODE_LOCKED', `This opens at level ${level} on the season road. Keep playing to get there.`, { level }),
+  noBossTries: (retryAfterSeconds) => new QuizBotError(429, 'BOSS_TRIES', 'That’s all 3 tries at the boss today. Come back tomorrow.', { retryAfterSeconds }),
+  bossBeaten: () => new QuizBotError(409, 'BOSS_BEATEN', 'You beat this week’s boss already. A new boss comes on Monday.'),
 };
 
 module.exports = { QuizBotError, errors };

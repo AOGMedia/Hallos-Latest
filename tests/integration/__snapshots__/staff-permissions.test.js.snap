@@ -155,5 +155,16 @@ exports[`the permission map has not changed unnoticed 1`] = `
   "POST /api/live-quiz/admin/classes/00000000-0000-4000-8000-0000000000a1/cancel-live -> livequiz.manage",
   "POST /api/live-quiz/admin/classes/00000000-0000-4000-8000-0000000000a1/retry-payout -> livequiz.manage",
   "POST /api/live-quiz/admin/money-check -> livequiz.manage",
+  "GET /api/admin/marketplace/stores -> marketplace.view",
+  "GET /api/admin/marketplace/stores/counts -> marketplace.view",
+  "GET /api/admin/marketplace/stores/00000000-0000-4000-8000-0000000000a1 -> marketplace.view",
+  "POST /api/admin/marketplace/stores/00000000-0000-4000-8000-0000000000a1/approve -> marketplace.sellers",
+  "POST /api/admin/marketplace/stores/00000000-0000-4000-8000-0000000000a1/reject -> marketplace.sellers",
+  "POST /api/admin/marketplace/stores/00000000-0000-4000-8000-0000000000a1/suspend -> marketplace.sellers",
+  "POST /api/admin/marketplace/stores/00000000-0000-4000-8000-0000000000a1/reinstate -> marketplace.sellers",
+  "GET /api/admin/marketplace/cases -> marketplace.view",
+  "GET /api/admin/marketplace/cases/counts -> marketplace.view",
+  "GET /api/admin/marketplace/cases/00000000-0000-4000-8000-0000000000a1 -> marketplace.view",
+  "POST /api/admin/marketplace/cases/00000000-0000-4000-8000-0000000000a1/decide -> marketplace.disputes",
 ]
 `;

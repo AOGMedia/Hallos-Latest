@@ -20,8 +20,8 @@ const start = handle(async (req) => {
   // A burst of taps can't hammer the start (the hourly limit is the real cap).
   const limit = await quizRateLimiter.checkLimit(`quiz:ratelimit:ai_start:${req.user.id}`, 6, 60);
   if (!limit.allowed) throw errors.tooFast();
-  const { opponent, opponentKey, categoryId, turns } = req.body || {};
-  return matches.startMatch(req.user.id, { opponentKey: opponentKey || opponent, categoryId, turns: turns === true });
+  const { opponent, opponentKey, categoryId, turns, mode } = req.body || {};
+  return matches.startMatch(req.user.id, { opponentKey: opponentKey || opponent, categoryId, turns: turns === true, mode: mode || null });
 }, 'Start an AI game', { status: 201 });
 
 const summary = handle((req) => matchSummary(req.params.id, req.user.id), 'AI game summary');
