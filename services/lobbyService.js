@@ -119,6 +119,17 @@ class LobbyService {
     return true;
   }
 
+  /** Accepting lost the race (see acceptChallenge): the points just held come back. */
+  async _giveBackAcceptorPoints(matchId, userId, amount) {
+    try {
+      await quizWalletService.refundEscrow(matchId, [{ userId, amount }]);
+    } catch (error) {
+      // Rare (the database failing twice in a row), and the points would stay held: make it findable.
+      console.error(`[LobbyService] MONEY: could not give back ${amount} to user ${userId} for match ${matchId}:`, error.message);
+      throw error;
+    }
+  }
+
   _emitToUser(userId, event, payload) {
     try {
       const websocketManager = require('./websocketManager');
@@ -324,6 +335,11 @@ class LobbyService {
       throw new Error(`Insufficient balance. You have ${balanceCheck.currentBalance} Chuta, need ${wagerAmount} Chuta`);
     }
 
+    // Select questions for the match. Before any points are held: if this
+    // fails (not enough questions), nothing has to be given back.
+    const questions = await questionService.selectBalancedQuestions(match.categoryId, 10);
+    const questionIds = questions.map(q => q.id);
+
     // Escrow opponent's wager
     await quizWalletService.escrowFunds(userId, wagerAmount, match.id);
 
@@ -345,24 +361,34 @@ class LobbyService {
       }
     ]));
 
-    // Select questions for the match
-    const questions = await questionService.selectBalancedQuestions(match.categoryId, 10);
-    const questionIds = questions.map(q => q.id);
-
     // Initialize question start times — clean serialize to avoid JSONB issues
     const questionStartTimesRaw = {};
     questionIds.forEach(qId => { questionStartTimesRaw[qId] = null; });
     const questionStartTimes = JSON.parse(JSON.stringify(questionStartTimesRaw));
 
-    // Update match
-    await match.update({
-      participants,
-      questions: questionIds,
-      questionStartTimes,
-      status: 'active',
-      escrowAmount: wagerAmount * 2,
-      startedAt: new Date()
-    });
+    // Start the game only if the challenge is still open. The check at the top
+    // isn't enough on its own: a cancel, a decline, the timeout or a second tap
+    // on Accept can land while we hold the points. The game used to start
+    // anyway, after the challenger had already been refunded.
+    const startedAt = new Date();
+    let started = 0;
+    try {
+      [started] = await QuizMatch.update({
+        participants,
+        questions: questionIds,
+        questionStartTimes,
+        status: 'active',
+        escrowAmount: wagerAmount * 2,
+        startedAt
+      }, { where: { id: match.id, status: 'pending' } });
+    } catch (error) {
+      await this._giveBackAcceptorPoints(match.id, userId, wagerAmount);
+      throw error;
+    }
+    if (!started) {
+      await this._giveBackAcceptorPoints(match.id, userId, wagerAmount);
+      throw new Error('Challenge is no longer available');
+    }
 
     // Track question usage
     for (const question of questions) {
@@ -397,7 +423,7 @@ class LobbyService {
       websocketManager.sendOrQueue(match.challengerId, 'challenge_accepted', {
         challengeId: match.id,
         matchId: match.id,
-        startTime: match.startedAt || new Date(),
+        startTime: startedAt,
         questions: questionsForClient,
         opponent: {
           userId,
@@ -437,7 +463,7 @@ class LobbyService {
       success: true,
       matchId: match.id,
       challengeId: match.id,
-      startTime: match.startedAt || new Date(),
+      startTime: startedAt,
       questions: questionsForClient,
       challenger: {
         userId: match.challengerId,
