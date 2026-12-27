@@ -55,6 +55,7 @@ const { ensureAdminFoundations } = require('./utils/ensureAdminFoundations');
 const { ensureRefunds } = require('./utils/ensureRefunds');
 const { ensureLedgerReferences } = require('./utils/ensureLedgerReferences');
 const { ensureGatewayModes } = require('./utils/ensureGatewayModes');
+const { ensurePaymentGateways } = require('./utils/ensurePaymentGateways');
 const { ensurePlatformSettings } = require('./utils/ensurePlatformSettings');
 const { ensureUserActivity } = require('./utils/ensureUserActivity');
 const { ensureAnnouncements } = require('./utils/ensureAnnouncements');
@@ -69,6 +70,8 @@ const { ensureClassFeedback } = require('./utils/ensureClassFeedback');
 const { ensureVideoDrafts } = require('./utils/ensureVideoDrafts');
 const liveQuiz = require('./modules/liveQuiz');
 const scaloo = require('./modules/scaloo');
+// Whop payments (modules/whop): registers its fee settings on load.
+const whop = require('./modules/whop');
 const quizBots = require('./modules/quizBots');
 const marketplace = require('./modules/marketplace');
 const inbox = require('./modules/inbox');
@@ -315,6 +318,8 @@ sequelize.sync({ force: false })
   .then(() => ensureLedgerReferences())
   // Same: without it every payment simply stays live.
   .then(() => ensureGatewayModes())
+  // Whop alongside Paystack and Stripe: enums, checkout records, gateway choice (never throws).
+  .then(() => ensurePaymentGateways())
   // Same: without it every setting keeps its built-in default.
   .then(() => ensurePlatformSettings())
   // Same: without it active users simply aren't recorded.
@@ -394,6 +399,7 @@ sequelize.sync({ force: false })
 
       // Agency leads: records signup / first content / first payment milestones (never throws).
       scaloo.start();
+      whop.start();
 
       // AI players: plays the AI side of practice games, and picks them up after a restart (never throws).
       quizBots.start();

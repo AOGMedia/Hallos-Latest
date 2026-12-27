@@ -60,84 +60,15 @@ exports.initializeTopUp = async (req, res) => {
     }
 
     const reference = `topup_${Date.now()}_${userId}_${Math.random().toString(36).substring(2, 9)}`;
-    const { v4: uuidv4 } = require('uuid');
-    const idempotencyKey = uuidv4();
 
-    if (currency === 'USD') {
-      // Stripe Checkout Session - returns hosted payment URL (same pattern as paymentService.js)
-      const session = await stripeClient.checkout.sessions.create({
-        payment_method_types: ['card'],
-        mode: 'payment',
-        line_items: [
-          {
-            price_data: {
-              currency: 'usd',
-              unit_amount: Math.round(amount * 100),
-              product_data: {
-                name: 'Wallet Top-Up',
-                description: `Add ${amount} USD to your wallet`
-              }
-            },
-            quantity: 1
-          }
-        ],
-        customer_email: user.email,
-        metadata: {
-          userId: userId.toString(),
-          type: 'wallet_topup',
-          reference
-        },
-        success_url: `${process.env.CLIENT_URL}/payments/verify?reference=${reference}&gateway=stripe&session_id={CHECKOUT_SESSION_ID}`,
-        cancel_url: `${process.env.CLIENT_URL}/payments/verify?cancelled=true`
-      });
-
-      return res.status(200).json({
-        success: true,
-        gateway: 'stripe',
-        authorizationUrl: session.url,  // consistent with Paystack response
-        sessionId: session.id,
-        reference,
-        amount,
-        currency
-      });
-
-    } else if (currency === 'NGN') {
-      // Paystack Transaction
-      const amountInKobo = Math.round(amount * 100);
-
-      const response = await paystackClient.post('/transaction/initialize', {
-        email: user.email,
-        amount: amountInKobo,
-        currency: 'NGN',
-        reference,
-        metadata: {
-          userId,
-          type: 'wallet_topup',
-          custom_fields: [
-            {
-              display_name: 'User ID',
-              variable_name: 'user_id',
-              value: userId.toString()
-            }
-          ]
-        },
-        callback_url: `${process.env.CLIENT_URL}/payments/verify?reference=${reference}&gateway=paystack`
-      });
-
-      if (!response.data.status) {
-        throw new Error(response.data.message || 'Failed to initialize Paystack transaction');
-      }
-
-      return res.status(200).json({
-        success: true,
-        gateway: 'paystack',
-        authorizationUrl: response.data.data.authorization_url,
-        accessCode: response.data.data.access_code,
-        reference,
-        amount,
-        currency
-      });
-    }
+    // The gateway chosen for this currency (admin → Payments → Gateways), failing over if it's down.
+    const gatewaySelection = require('../services/gatewaySelectionService');
+    const opened = await gatewaySelection.withFailover(currency, (gateway, { failoverFrom }) =>
+      gateway === 'whop'
+        ? openWhopTopUp({ userId, currency, amount, reference, failoverFrom })
+        : openGatewayTopUp({ gateway, userId, user, currency, amount, reference, failoverFrom })
+    );
+    return res.status(200).json(opened);
 
   } catch (error) {
     console.error('[Wallet Top-Up] Initialize error:', error);
@@ -147,6 +78,133 @@ exports.initializeTopUp = async (req, res) => {
     });
   }
 };
+
+/** A top-up through Whop: the buyer's Whop fee is added on top; the wallet gets the amount asked for. */
+async function openWhopTopUp({ userId, currency, amount, reference, failoverFrom }) {
+  const whop = require('../modules/whop');
+  const opened = await whop.checkout.start({
+    kind: 'topup',
+    reference,
+    userId,
+    title: 'Hallos wallet top-up',
+    currency,
+    amountMinor: Math.round(amount * 100),
+    whopMetadata: { type: 'wallet_topup' },
+    failoverFrom,
+  });
+  return {
+    success: true,
+    gateway: 'whop',
+    authorizationUrl: opened.checkoutUrl,
+    checkoutConfigurationId: opened.checkoutConfigurationId,
+    environment: opened.environment,
+    returnUrl: opened.returnUrl,
+    reference,
+    amount,
+    buyerFee: opened.buyerFee,
+    total: opened.total,
+    currency,
+    ...(failoverFrom ? { failoverFrom } : {})
+  };
+}
+
+/** A top-up through Paystack (NGN) or Stripe (USD), exactly as before Whop. */
+async function openGatewayTopUp({ gateway, userId, user, currency, amount, reference, failoverFrom }) {
+  const track = (extra = {}) =>
+    require('../services/paymentAttemptService').track({
+      reference,
+      gateway,
+      mode: gatewayMode.modeFor(gateway),
+      kind: 'topup',
+      userId,
+      title: 'Wallet top-up',
+      currency,
+      amountMinor: Math.round(amount * 100),
+      failoverFrom,
+      ...extra
+    });
+
+  if (gateway === 'stripe') {
+    // Stripe Checkout Session - returns hosted payment URL (same pattern as paymentService.js)
+    const session = await stripeClient.checkout.sessions.create({
+      payment_method_types: ['card'],
+      mode: 'payment',
+      line_items: [
+        {
+          price_data: {
+            currency: 'usd',
+            unit_amount: Math.round(amount * 100),
+            product_data: {
+              name: 'Wallet Top-Up',
+              description: `Add ${amount} USD to your wallet`
+            }
+          },
+          quantity: 1
+        }
+      ],
+      customer_email: user.email,
+      metadata: {
+        userId: userId.toString(),
+        type: 'wallet_topup',
+        reference
+      },
+      success_url: `${process.env.CLIENT_URL}/payments/verify?reference=${reference}&gateway=stripe&session_id={CHECKOUT_SESSION_ID}`,
+      cancel_url: `${process.env.CLIENT_URL}/payments/verify?cancelled=true`
+    });
+
+    await track();
+    return {
+      success: true,
+      gateway: 'stripe',
+      authorizationUrl: session.url,  // consistent with Paystack response
+      sessionId: session.id,
+      reference,
+      amount,
+      currency,
+      ...(failoverFrom ? { failoverFrom } : {})
+    };
+
+  } else if (gateway === 'paystack') {
+    // Paystack Transaction
+    const amountInKobo = Math.round(amount * 100);
+
+    const response = await paystackClient.post('/transaction/initialize', {
+      email: user.email,
+      amount: amountInKobo,
+      currency: 'NGN',
+      reference,
+      metadata: {
+        userId,
+        type: 'wallet_topup',
+        custom_fields: [
+          {
+            display_name: 'User ID',
+            variable_name: 'user_id',
+            value: userId.toString()
+          }
+        ]
+      },
+      callback_url: `${process.env.CLIENT_URL}/payments/verify?reference=${reference}&gateway=paystack`
+    });
+
+    if (!response.data.status) {
+      throw new Error(response.data.message || 'Failed to initialize Paystack transaction');
+    }
+
+    await track();
+    return {
+      success: true,
+      gateway: 'paystack',
+      authorizationUrl: response.data.data.authorization_url,
+      accessCode: response.data.data.access_code,
+      reference,
+      amount,
+      currency,
+      ...(failoverFrom ? { failoverFrom } : {})
+    };
+  }
+  throw new Error(`Top-ups in ${currency} aren’t supported through ${gateway}.`);
+}
 
 /**
  * Verify and complete wallet top-up
@@ -164,6 +222,13 @@ exports.verifyTopUp = async (req, res) => {
         success: false,
         message: 'Reference and gateway are required'
       });
+    }
+
+    // A Whop top-up is confirmed from its own record (the gateway param is only a hint).
+    const whopAttempt = await require('../services/paymentAttemptService').findWhop(reference);
+    if (whopAttempt) return verifyWhopTopUp(req, res, whopAttempt, authenticatedUserId);
+    if (gateway === 'whop') {
+      return res.status(404).json({ success: false, message: 'We couldn’t find that top-up.' });
     }
 
     // Generate idempotency key for this transaction
@@ -318,6 +383,44 @@ exports.verifyTopUp = async (req, res) => {
     });
   }
 };
+
+/** Confirms a Whop top-up for the person who started it. 202 { pending } while Whop hasn't confirmed. */
+async function verifyWhopTopUp(req, res, attempt, authenticatedUserId) {
+  if (attempt.kind !== 'topup' || attempt.userId !== authenticatedUserId) {
+    return res.status(403).json({ success: false, message: 'Unauthorized: User mismatch' });
+  }
+  const whop = require('../modules/whop');
+  try {
+    const outcome = await whop.checkout.confirm(attempt.reference, { paymentId: req.body.paymentId || req.query.payment || null, via: 'verify' });
+    const transaction = { reference: attempt.reference, amount: attempt.amountMinor / 100, currency: attempt.currency, gateway: 'whop' };
+    if (outcome.status === 'succeeded') {
+      if (attempt.mode === 'test') {
+        return res.status(200).json({
+          success: true,
+          testMode: true,
+          message: `Test top-up of ${transaction.amount} ${transaction.currency} received. Test money isn’t added to your balance.`,
+          transaction
+        });
+      }
+      return res.status(200).json({
+        success: true,
+        alreadyProcessed: Boolean(outcome.already),
+        message: outcome.already ? 'Top-up already credited' : `Successfully topped up ${transaction.amount} ${transaction.currency}`,
+        transaction
+      });
+    }
+    if (outcome.status === 'pending') {
+      return res.status(202).json({ success: false, pending: true, message: 'We’re waiting for Whop to confirm your payment. This usually takes a few seconds.', transaction });
+    }
+    return res.status(400).json({ success: false, message: outcome.message || 'Payment verification failed' });
+  } catch (error) {
+    console.error('[Wallet Top-Up] Whop verify error:', error.message);
+    if (error.name === 'WhopUnavailableError' || (error.name === 'WhopApiError' && !error.definite)) {
+      return res.status(202).json({ success: false, pending: true, message: 'We couldn’t reach Whop just now. If you paid, your balance will update in a minute.' });
+    }
+    return res.status(500).json({ success: false, message: error.message || 'Failed to verify wallet top-up' });
+  }
+}
 
 /**
  * Get top-up history

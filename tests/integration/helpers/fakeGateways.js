@@ -16,6 +16,11 @@ const calls = [];
 const behaviour = {
   paystackRefund: 'accept', // accept | refuse | down
   stripeRefund: 'accept',
+  paystackCheckout: 'accept', // accept | down (for failover)
+  whopCheckout: 'accept', // accept | refuse | down
+  whopRefund: 'accept', // accept | refuse | down
+  whopPayout: 'accept', // accept | fail
+  whopWebhook: { consecutive_failures: 0, disabled_at: null },
   // GetStream as it can be on a busy night (the load test turns these up):
   streamDelayMs: 0, // added to every GetStream answer
   streamRefuseRate: 0, // share of quiz events turned away with 429, 0 to 1
@@ -59,6 +64,9 @@ const send = (res, status, body) => {
 
 function paystack(req, res, path, body, url) {
   let m;
+  if (req.method === 'POST' && path === '/transaction/initialize' && behaviour.paystackCheckout === 'down') {
+    return send(res, 503, { status: false, message: 'Service unavailable' });
+  }
   if (req.method === 'POST' && path === '/transaction/initialize') {
     opened.set(body.reference, { gateway: 'paystack', amount: Number(body.amount), currency: body.currency, metadata: body.metadata, callback: body.callback_url });
     return send(res, 200, {
@@ -143,6 +151,144 @@ function stripe(req, res, path, body) {
   return send(res, 404, { error: { type: 'invalid_request_error', message: `Fake Stripe has no ${req.method} ${path}` } });
 }
 
+// ---------- Whop (under /whop) ----------
+
+const whopCheckouts = new Map(); // ch_ id → { body, key, idempotencyKey, purchaseUrl }
+const whopPayments = new Map(); // pay_ id → payment object
+const whopPayouts = new Map(); // wdrl_ id → payout object
+const whopIdempotency = new Map(); // key → response
+
+const whopMoney = (minor, currency) => ({ amount: (minor / 100).toFixed(2), currency: String(currency).toLowerCase(), decimals: 2, display_decimals: 2 });
+
+function whop(req, res, path, body, query) {
+  let m;
+  const idem = req.headers['idempotency-key'];
+  const replay = (key, make) => {
+    if (key && whopIdempotency.has(key)) return whopIdempotency.get(key);
+    const value = make();
+    if (key) whopIdempotency.set(key, value);
+    return value;
+  };
+  if (req.method === 'POST' && path === '/checkout_configurations') {
+    if (behaviour.whopCheckout === 'down') return send(res, 503, { error: { type: 'server_error', message: 'Whop is down' } });
+    if (behaviour.whopCheckout === 'refuse') return send(res, 422, { error: { type: 'invalid_request_error', message: 'Bad plan' } });
+    const out = replay(idem, () => {
+      const id = `ch_fake${crypto.randomBytes(6).toString('hex')}`;
+      const purchaseUrl = `https://whop.fake/checkout/${id}/`;
+      whopCheckouts.set(id, { body, idempotencyKey: idem, purchaseUrl });
+      return { id, purchase_url: purchaseUrl, account_id: body.account_id, mode: 'payment', metadata: body.metadata, variant: { id: `plan_${id}` } };
+    });
+    return send(res, 200, out);
+  }
+  if (req.method === 'GET' && (m = path.match(/^\/payments\/([^/]+)$/))) {
+    const payment = whopPayments.get(m[1]);
+    return payment ? send(res, 200, payment) : send(res, 404, { error: { type: 'not_found', message: 'No payment' } });
+  }
+  if (req.method === 'GET' && path === '/payments') {
+    return send(res, 200, { data: [...whopPayments.values()].reverse(), page_info: { has_next_page: false, end_cursor: null } });
+  }
+  if (req.method === 'POST' && (m = path.match(/^\/payments\/([^/]+)\/refund$/))) {
+    if (behaviour.whopRefund === 'down') return send(res, 503, { error: { type: 'server_error', message: 'Whop is down' } });
+    if (behaviour.whopRefund === 'refuse') return send(res, 422, { error: { type: 'invalid_request_error', message: 'Payment is not refundable' } });
+    const payment = whopPayments.get(m[1]);
+    if (!payment) return send(res, 404, { error: { type: 'not_found', message: 'No payment' } });
+    const out = replay(idem, () => {
+      const total = Math.round(Number(payment.total.amount) * 100);
+      const part = body.partial_amount != null ? Math.round(Number(body.partial_amount) * 100) : total;
+      const refunded = Math.min(total, Math.round(Number(payment.refunded_amount.amount) * 100) + part);
+      payment.refunded_amount = whopMoney(refunded, payment.currency);
+      payment.substatus = refunded >= total ? 'refunded' : 'partially_refunded';
+      payment.refundable = refunded < total;
+      return payment;
+    });
+    return send(res, 200, out);
+  }
+  if (req.method === 'GET' && (m = path.match(/^\/refunds\/([^/]+)$/))) {
+    return send(res, 200, { id: m[1], status: 'succeeded' });
+  }
+  if (req.method === 'GET' && (m = path.match(/^\/webhooks\/([^/]+)$/))) {
+    return send(res, 200, { id: m[1], url: 'https://api.fake/api/webhooks/whop', enabled: !behaviour.whopWebhook.disabled_at, events: [], ...behaviour.whopWebhook });
+  }
+  if (req.method === 'GET' && path === '/payouts/supported_methods') {
+    if (query.supported_payout_method_id) {
+      return send(res, 200, {
+        data: [{
+          id: query.supported_payout_method_id,
+          delivery_type: 'bank_deposit',
+          required_fields: [
+            { id: 'fld_bank_account_number', label: 'Account number', type: 'bank_account_number', input_type: 'text', required: true },
+            { id: 'fld_bank_account_name', label: 'Account name', type: 'bank_account_name', input_type: 'text', required: true },
+          ],
+        }],
+        page_info: { has_next_page: false },
+      });
+    }
+    return send(res, 200, { data: [{ id: 'podst_ng_bank', name: 'Nigerian bank transfer', delivery_type: 'bank_deposit', category: 'bank_deposit', parent_id: null }], page_info: { has_next_page: false } });
+  }
+  if (req.method === 'POST' && path === '/payouts/methods') {
+    return send(res, 201, replay(idem, () => ({ object: 'payout_method', id: `potk_${crypto.randomBytes(4).toString('hex')}`, status: 'created', fields: body.fields, recipient: body.recipient })));
+  }
+  if (req.method === 'POST' && path === '/payouts/quotes') {
+    if (!idem) return send(res, 400, { error: { type: 'invalid_request_error', message: 'Idempotency-Key is required' } });
+    return send(res, 201, replay(idem, () => {
+      const net = Math.round(Number(body.recipient_amount) * 100);
+      return { id: `pout_${crypto.randomBytes(4).toString('hex')}`, quote_token: `qt_${crypto.randomBytes(6).toString('hex')}`, amount: whopMoney(net + 5000, body.currency), fee: whopMoney(5000, body.currency), net_amount: whopMoney(net, body.currency) };
+    }));
+  }
+  if (req.method === 'POST' && path === '/payouts') {
+    return send(res, 201, replay(idem, () => {
+      const id = `wdrl_${crypto.randomBytes(6).toString('hex')}`;
+      const payout = { object: 'payout', id, status: behaviour.whopPayout === 'fail' ? 'failed' : 'processing', currency: body.currency, metadata: body.metadata, failure: behaviour.whopPayout === 'fail' ? { code: 'bank_declined', message: 'Bank declined' } : null };
+      whopPayouts.set(id, payout);
+      return payout;
+    }));
+  }
+  if (req.method === 'GET' && (m = path.match(/^\/payouts\/([^/]+)$/))) {
+    const payout = whopPayouts.get(m[1]);
+    return payout ? send(res, 200, payout) : send(res, 404, { error: { type: 'not_found', message: 'No payout' } });
+  }
+  return send(res, 404, { error: { type: 'not_found', message: `Fake Whop has no ${req.method} ${path}` } });
+}
+
+/**
+ * Pretends the buyer paid a Whop checkout. Returns the payment id.
+ * options: { amountMinor (defaults to the checkout price), currency, status: 'paid' | 'failed', withMetadata }
+ */
+function whopPay(checkoutId, { amountMinor, currency, status = 'paid', withMetadata = true } = {}) {
+  const checkout = whopCheckouts.get(checkoutId);
+  if (!checkout) throw new Error(`No fake Whop checkout ${checkoutId}`);
+  const variant = checkout.body.variant || checkout.body.plan;
+  const cur = currency || variant.currency;
+  const minor = amountMinor ?? Math.round(Number(variant.initial_price) * 100);
+  const id = `pay_fake${crypto.randomBytes(6).toString('hex')}`;
+  whopPayments.set(id, {
+    id,
+    status: status === 'paid' ? 'paid' : 'open',
+    substatus: status === 'paid' ? 'succeeded' : 'failed',
+    currency: String(cur).toLowerCase(),
+    total: whopMoney(minor, cur),
+    amount_after_fees: whopMoney(Math.round(minor * 0.96), cur),
+    refunded_amount: whopMoney(0, cur),
+    refundable: status === 'paid',
+    metadata: withMetadata ? checkout.body.metadata : {},
+    checkout_configuration_id: checkoutId,
+    failure_message: status === 'paid' ? null : 'Your card was declined.',
+    decline_code: status === 'paid' ? null : 'card_declined',
+    created_at: new Date().toISOString(),
+    paid_at: status === 'paid' ? new Date().toISOString() : null,
+  });
+  return id;
+}
+
+/** The fake Whop checkout opened for a reference (via its metadata). */
+const whopCheckoutFor = (reference) => {
+  for (const [id, c] of whopCheckouts) if (c.body.metadata?.reference === reference) return { id, ...c };
+  return null;
+};
+const whopPayment = (id) => whopPayments.get(id);
+const setWhopPayout = (id, patch) => whopPayouts.set(id, { ...(whopPayouts.get(id) || {}), ...patch });
+const whopPayoutsList = () => [...whopPayouts.values()];
+
 /**
  * GetStream video, as the quiz room uses it (the quiz module is pointed here by
  * LIVE_QUIZ_STREAM_BASE_FOR_TESTS). Every call is accepted; custom events sent
@@ -180,7 +326,7 @@ async function startFakeGateways() {
     const url = new URL(req.url, config.fakeGatewayUrl);
     const body = parse(raw, req.headers['content-type']);
     const key = String(req.headers.authorization || '').replace(/^Bearer\s+/i, '');
-    const gateway = url.pathname.startsWith('/api/v2/') ? 'getstream' : url.pathname.startsWith('/v1/') ? 'stripe' : 'paystack';
+    const gateway = url.pathname.startsWith('/api/v2/') ? 'getstream' : url.pathname.startsWith('/whop/') ? 'whop' : url.pathname.startsWith('/v1/') ? 'stripe' : 'paystack';
     calls.push({ gateway, method: req.method, path: url.pathname, query: Object.fromEntries(url.searchParams), body, key });
     if (url.pathname.startsWith('/files/')) {
       // A recording file, as GetStream's download link serves it.
@@ -188,6 +334,7 @@ async function startFakeGateways() {
       return res.end(Buffer.from(`fake video ${url.pathname}`));
     }
     if (gateway === 'getstream') return getstream(req, res, url.pathname, body);
+    if (gateway === 'whop') return whop(req, res, url.pathname.slice('/whop'.length), body, Object.fromEntries(url.searchParams));
     return gateway === 'stripe' ? stripe(req, res, url.pathname, body) : paystack(req, res, url.pathname, body, req.url);
   });
   await new Promise((resolve, reject) => {
@@ -206,6 +353,11 @@ function resetFakeGateways() {
   calls.length = 0;
   behaviour.paystackRefund = 'accept';
   behaviour.stripeRefund = 'accept';
+  behaviour.paystackCheckout = 'accept';
+  behaviour.whopCheckout = 'accept';
+  behaviour.whopRefund = 'accept';
+  behaviour.whopPayout = 'accept';
+  behaviour.whopWebhook = { consecutive_failures: 0, disabled_at: null };
   behaviour.streamDelayMs = 0;
   behaviour.streamRefuseRate = 0;
   behaviour.streamRecordings = [];
@@ -261,6 +413,14 @@ function stripeWebhook({ sessionId, amountDollars, metadata, mode = 'live' }) {
   return { raw, headers: { 'Content-Type': 'application/json', 'stripe-signature': signature } };
 }
 
+/** A Whop webhook, signed the Standard Webhooks way with the live or sandbox secret. */
+function whopWebhook({ type, data, mode = 'live', id, timestamp, secret }) {
+  const { headersFor } = require('../../../modules/whop/signature');
+  const raw = JSON.stringify({ id: id || `msg_${crypto.randomBytes(8).toString('hex')}`, type, api_version: 'v1', timestamp: new Date().toISOString(), data });
+  const key = secret || (mode === 'test' ? config.keys.whopWebhookTest : config.keys.whopWebhookLive);
+  return { raw, headers: { 'Content-Type': 'application/json', ...headersFor(key, raw, { id: id || undefined, timestamp }) } };
+}
+
 /** Sends a signed webhook to the test server. */
 async function deliver(gatewayName, { raw, headers }) {
   const res = await fetch(`${config.baseUrl}/api/webhooks/${gatewayName}`, { method: 'POST', headers, body: raw });
@@ -279,5 +439,11 @@ module.exports = {
   reference,
   paystackWebhook,
   stripeWebhook,
+  whopWebhook,
+  whopPay,
+  whopCheckoutFor,
+  whopPayment,
+  setWhopPayout,
+  whopPayoutsList,
   deliver,
 };

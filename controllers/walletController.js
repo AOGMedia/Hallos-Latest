@@ -124,7 +124,6 @@ exports.initiateWithdrawal = async (req, res) => {
       bankCode,     // For NGN/Nigerian banks  
       accountNumber, 
       accountName, 
-      gateway = 'paystack',
       currency = 'NGN' 
     } = req.body;
 
@@ -143,20 +142,10 @@ exports.initiateWithdrawal = async (req, res) => {
       });
     }
 
-    // Validate gateway-currency pairing
-    if (currency === 'NGN' && gateway !== 'paystack') {
-      return res.status(400).json({
-        success: false,
-        message: 'NGN withdrawals must use Paystack gateway'
-      });
-    }
-
-    if (currency === 'USD' && gateway !== 'stripe') {
-      return res.status(400).json({
-        success: false,
-        message: 'USD withdrawals must use Stripe gateway'
-      });
-    }
+    // Hallos decides where withdrawals are paid from (admin → Payments → Gateways):
+    // NGN through Paystack unless switched to Whop, USD through Stripe. A gateway
+    // sent by the app is ignored.
+    const gateway = require('../services/gatewaySelectionService').withdrawalGateway(currency);
 
     // Validate bank details based on currency
     if (currency === 'NGN') {
@@ -219,6 +208,8 @@ exports.initiateWithdrawal = async (req, res) => {
       let result;
       if (gateway === 'paystack') {
         result = await processPaystackPayout(payout.id);
+      } else if (gateway === 'whop') {
+        result = await require('../modules/whop').payouts.process(payout.id);
       } else if (gateway === 'stripe') {
         result = await processStripePayout(payout.id);
       }

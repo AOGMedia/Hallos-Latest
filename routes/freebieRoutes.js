@@ -65,6 +65,7 @@ router.post('/items/:itemId/download', authMiddleware, freebieController.downloa
 
 // ── Purchase & access ────────────────────────────────────────────────────────
 router.post('/:id/purchase', authMiddleware, idempotencyMiddleware({ required: true, operationType: 'freebie_purchase' }), freebiePaymentController.initiatePurchase);
+router.post('/:id/verify-purchase', authMiddleware, freebiePaymentController.verifyPurchase);
 
 // ── Creator: update price ────────────────────────────────────────────────────
 router.patch('/:id/price', authMiddleware, freebieController.updateFreebiePrice);

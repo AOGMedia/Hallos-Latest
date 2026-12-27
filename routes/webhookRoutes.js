@@ -20,6 +20,14 @@ router.post('/stripe',
     express.raw({ type: "application/json" }),
     webhookController.handleStripeWebhook);
 
+// Whop webhook (Standard Webhooks signature over the raw body; see modules/whop/webhooks.js)
+router.post('/whop',
+    express.raw({ type: () => true, limit: '1mb' }),
+    (req, res) => require('../modules/whop/webhooks').handle(req, res).catch((error) => {
+        console.error('[Whop webhook] Unexpected error:', error.message);
+        if (!res.headersSent) res.status(500).send('Webhook processing error');
+    }));
+
 // Webhook security management endpoints: super admins only. (They used to
 // accept any signed-in account, which could block the gateways' webhooks.)
 router.get('/security/stats',

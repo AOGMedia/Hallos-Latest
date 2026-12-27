@@ -43,7 +43,13 @@ class RefundError extends Error {
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const SOURCES = ['purchase', 'freebie'];
-const GATEWAYS = ['paystack', 'stripe'];
+const GATEWAYS = ['paystack', 'stripe', 'whop'];
+
+// A freebie bought directly has no purchase row: its gateway is the checkout's, or by currency for older ones.
+const freebieGateway = (alias) =>
+  require('../utils/ensurePaymentGateways').isPaymentGatewaysReady()
+    ? `COALESCE((SELECT pa.gateway FROM payment_attempts pa WHERE pa.reference = ${alias}.purchase_reference), CASE WHEN ${alias}.currency = 'USD' THEN 'stripe' ELSE 'paystack' END)`
+    : `CASE WHEN ${alias}.currency = 'USD' THEN 'stripe' ELSE 'paystack' END`;
 
 const assertReady = () => {
   if (!isRefundsReady()) throw new RefundError(503, 'Refunds are unavailable right now. Check the server logs.');
@@ -64,7 +70,7 @@ const nameOf = (row) => [row?.firstname, row?.lastname].filter(Boolean).join(' '
  * and event registrations (the /events page), whose name and email come from
  * the registration form.
  */
-const PURCHASES_AND_FREEBIES = `
+const PURCHASES_AND_FREEBIES = () => `
     SELECT 'purchase'::text AS source, p.id::text AS id, p.payment_reference AS reference,
            p.user_id AS buyer_id, p.content_type::text AS content_type, p.content_id::text AS content_id,
            p.amount, p.currency, p.payment_gateway::text AS gateway, p.payment_status::text AS status,
@@ -72,7 +78,7 @@ const PURCHASES_AND_FREEBIES = `
       FROM purchases p
     UNION ALL
     SELECT 'freebie', fa.id::text, fa.purchase_reference, fa.user_id, 'freebie', fa.freebie_id::text,
-           fa.amount_paid, fa.currency, CASE WHEN fa.currency = 'USD' THEN 'stripe' ELSE 'paystack' END,
+           fa.amount_paid, fa.currency, ${freebieGateway('fa')},
            'completed', fa.created_at, NULL, NULL
       FROM freebie_access fa
      WHERE fa.purchase_reference IS NOT NULL AND fa.amount_paid > 0
@@ -98,10 +104,10 @@ async function paymentsCte() {
       const [row] = await query(`SELECT to_regclass('public.campaign_registrations') IS NOT NULL AS present`);
       hasEventTable = Boolean(row?.present);
     } catch {
-      return `WITH payments AS (${PURCHASES_AND_FREEBIES})`; // try again next time
+      return `WITH payments AS (${PURCHASES_AND_FREEBIES()})`; // try again next time
     }
   }
-  return `WITH payments AS (${PURCHASES_AND_FREEBIES}${hasEventTable ? EVENT_REGISTRATIONS() : ''})`;
+  return `WITH payments AS (${PURCHASES_AND_FREEBIES()}${hasEventTable ? EVENT_REGISTRATIONS() : ''})`;
 }
 
 /** Title and owner of each sold item, in one query per type. */
@@ -236,7 +242,7 @@ async function loadPayment(source, id, transaction) {
            FROM purchases p WHERE p.id = :id`
       : `SELECT 'freebie' AS source, fa.id::text AS id, fa.purchase_reference AS reference, fa.user_id AS buyer_id,
                 'freebie' AS content_type, fa.freebie_id::text AS content_id, fa.amount_paid AS amount, fa.currency,
-                CASE WHEN fa.currency = 'USD' THEN 'stripe' ELSE 'paystack' END AS gateway,
+                ${freebieGateway('fa')} AS gateway,
                 'completed' AS status, fa.created_at
            FROM freebie_access fa WHERE fa.id = :id`;
   const [row] = await query(sql, { id }, transaction);
@@ -294,7 +300,7 @@ function whyNotRefundable(payment, activeRefund) {
   if (payment.status === 'refunded') return 'This payment was already refunded.';
   if (payment.status !== 'completed') return 'Only completed payments can be refunded.';
   if (!(Number(payment.amount) > 0)) return 'Free items have nothing to refund.';
-  if (!GATEWAYS.includes(payment.gateway)) return 'This payment didn’t go through Paystack or Stripe.';
+  if (!GATEWAYS.includes(payment.gateway)) return 'This payment didn’t go through Paystack, Stripe or Whop.';
   if (!payment.reference) return 'This payment has no gateway reference.';
   return null;
 }

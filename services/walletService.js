@@ -533,6 +533,11 @@ async function releaseLockedAmount(userId, amount, currency = 'NGN') {
               amount: amountInCents,
               balance_before: wallet.balance_available - amountInCents,
               balance_after: wallet.balance_available,
+              // Required by the ledger: without them this row failed to save and the
+              // money stayed in pending instead of going back to the creator.
+              currency: currency,
+              reference: `release_withdrawal_${userId}_${Date.now()}_${require('crypto').randomBytes(3).toString('hex')}`,
+              idempotency_key: require('crypto').randomUUID(),
               description: 'Released locked amount (withdrawal failed)',
               metadata: { currency, operation: 'release_locked_amount' }
             }, { transaction });
@@ -596,6 +601,10 @@ async function completeWithdrawal(userId, amount, currency = 'NGN') {
               amount: amountInCents,
               balance_before: wallet.balance_pending + amountInCents,
               balance_after: wallet.balance_pending,
+              // Required by the ledger (see releaseLockedAmount).
+              currency: currency,
+              reference: `complete_withdrawal_${userId}_${Date.now()}_${require('crypto').randomBytes(3).toString('hex')}`,
+              idempotency_key: require('crypto').randomUUID(),
               description: 'Withdrawal completed',
               metadata: { currency, operation: 'complete_withdrawal' }
             }, { transaction });

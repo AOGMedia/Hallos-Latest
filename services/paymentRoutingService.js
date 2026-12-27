@@ -165,9 +165,10 @@ class PaymentRoutingService {
         }
       }
       
-      // Validate currency and get required gateway
+      // Validate currency and get the gateway chosen for it (admin → Payments → Gateways)
       this.walletService.validateCurrency(currency);
-      const requiredGateway = this.walletService.getRequiredGateway(currency);
+      const gatewaySelection = require('./gatewaySelectionService');
+      const requiredGateway = gatewaySelection.checkoutGateway(currency) || this.walletService.getRequiredGateway(currency);
 
       // Check if content is free (after coupon discount)
       if (amount === 0) {
@@ -242,16 +243,12 @@ class PaymentRoutingService {
       // Check for existing purchase
       await this.validateNoDuplicatePurchase(userId, contentType, contentId);
 
-      // Route to appropriate gateway
-      const gatewayConfig = this.gatewayRouting[currency];
-      if (!gatewayConfig) {
+      // Route to the gateway chosen for this currency (failing over if it's down and failover is on)
+      if (!this.gatewayRouting[currency]) {
         throw new Error(`No gateway configuration found for currency: ${currency}`);
       }
 
-      console.log(`[Payment Routing] Routing ${currency} payment to ${gatewayConfig.gateway} for user ${userId}`);
-
-      // Initialize payment with selected gateway
-      const paymentResult = await gatewayConfig.processor({
+      const checkoutInput = {
         userId,
         contentType,
         contentId,
@@ -268,6 +265,29 @@ class PaymentRoutingService {
           discountAmount: metadata.discountAmount || null,
           partnerCommission: metadata.partnerCommission || null
         }
+      };
+
+      const paymentResult = await gatewaySelection.withFailover(currency, async (gateway, { failoverFrom }) => {
+        console.log(`[Payment Routing] Routing ${currency} payment to ${gateway} for user ${userId}${failoverFrom ? ` (failover from ${failoverFrom})` : ''}`);
+        if (gateway === 'whop') {
+          return this.processWhopPayment({ ...checkoutInput, storedMetadata: metadata, failoverFrom });
+        }
+        const processor = gateway === 'stripe' ? this.processStripePayment : this.processPaystackPayment;
+        const result = await processor.call(this, checkoutInput);
+        await require('./paymentAttemptService').track({
+          reference: result.reference,
+          gateway,
+          mode: require('./gatewayModeService').modeFor(gateway),
+          kind: 'purchase',
+          userId,
+          contentType,
+          contentId,
+          title: checkoutInput.contentTitle,
+          currency,
+          amountMinor: Math.round(amount * 100),
+          failoverFrom,
+        });
+        return failoverFrom ? { ...result, failoverFrom } : result;
       });
 
       // Cache successful result
@@ -276,7 +296,7 @@ class PaymentRoutingService {
       return {
         success: true,
         currency,
-        gateway: gatewayConfig.gateway,
+        gateway: paymentResult.gateway,
         requiredGateway,
         data: paymentResult
       };
@@ -307,7 +327,13 @@ class PaymentRoutingService {
    * @param {string} idempotencyKey - Idempotency key
    * @returns {Promise<Object>} Verification result
    */
-  async verifyPayment(reference, currency, idempotencyKey) {
+  async verifyPayment(reference, currency, idempotencyKey, { providerPaymentId = null } = {}) {
+    // A Whop checkout is verified by its own record, whatever currency was passed.
+    // Everything else keeps the original currency rule (NGN Paystack, USD Stripe),
+    // so payments started before a gateway switch still verify where they were made.
+    if (await require('./paymentAttemptService').findWhop(reference)) {
+      return this.verifyWhopPayment(reference, { providerPaymentId });
+    }
     try {
       // First, get payment data to extract userId for idempotency
       this.walletService.validateCurrency(currency);
@@ -477,7 +503,11 @@ class PaymentRoutingService {
       };
     } catch (error) {
       console.error('[Payment Routing] Paystack initialization error:', error.response?.data || error.message);
-      throw new Error(error.response?.data?.message || 'Failed to initialize Paystack payment');
+      const wrapped = new Error(error.response?.data?.message || 'Failed to initialize Paystack payment');
+      // Kept so gateway failover can tell an outage (no answer, 5xx) from a refusal.
+      wrapped.response = error.response ? { status: error.response.status } : undefined;
+      wrapped.code = error.code;
+      throw wrapped;
     }
   }
 
@@ -532,8 +562,77 @@ class PaymentRoutingService {
       };
     } catch (error) {
       console.error('[Payment Routing] Stripe initialization error:', error.message);
-      throw new Error(error.message || 'Failed to initialize Stripe payment');
+      const wrapped = new Error(error.message || 'Failed to initialize Stripe payment');
+      // Kept so gateway failover can tell an outage (no answer, 5xx) from a refusal.
+      wrapped.statusCode = error.statusCode;
+      wrapped.type = error.type;
+      wrapped.code = error.code;
+      throw wrapped;
     }
+  }
+
+  /**
+   * Open a Whop checkout (modules/whop). Everything settlement needs (coupon,
+   * referral and course details) is kept on our own checkout record, so the
+   * purchase is settled from what we stored, not from what comes back.
+   */
+  async processWhopPayment({ userId, contentType, contentId, amount, currency, contentTitle, metadata = {}, storedMetadata = {}, failoverFrom = null }) {
+    const whop = require('../modules/whop');
+    const stored = {};
+    for (const [key, value] of Object.entries({ ...storedMetadata, ...metadata })) {
+      if (value !== null && value !== undefined && typeof value !== 'object') stored[key] = value;
+    }
+    const result = await whop.checkout.start({
+      kind: 'purchase',
+      userId,
+      title: contentTitle,
+      currency,
+      amountMinor: Math.round(amount * 100),
+      contentType,
+      contentId,
+      metadata: stored,
+      returnParams: { contentType, contentId: contentId ?? '' },
+      failoverFrom,
+    });
+    return {
+      success: true,
+      gateway: 'whop',
+      reference: result.reference,
+      // Older clients open authorizationUrl/checkoutUrl: Whop's hosted checkout.
+      authorizationUrl: result.checkoutUrl,
+      checkoutUrl: result.checkoutUrl,
+      checkoutConfigurationId: result.checkoutConfigurationId,
+      environment: result.environment,
+      returnUrl: result.returnUrl,
+      currency,
+      pricing: { amount: result.amount, buyerFee: result.buyerFee, total: result.total },
+      ...(failoverFrom ? { failoverFrom } : {}),
+    };
+  }
+
+  /**
+   * Verify a Whop purchase (the buyer came back from checkout). Fetches the
+   * payment from Whop and settles it if the webhook hasn't yet.
+   * Returns the usual verify result, or { success: false, pending: true }.
+   */
+  async verifyWhopPayment(reference, { providerPaymentId = null } = {}) {
+    const whop = require('../modules/whop');
+    const outcome = await whop.checkout.confirm(reference, { paymentId: providerPaymentId, via: 'verify' });
+    if (outcome.status === 'succeeded') {
+      const purchase = await Purchase.findOne({ where: { paymentReference: reference } });
+      return {
+        success: true,
+        purchase,
+        currency: outcome.attempt.currency,
+        gateway: 'whop',
+        alreadyProcessed: Boolean(outcome.already),
+        message: outcome.already ? 'Payment already processed' : 'Payment processed successfully'
+      };
+    }
+    if (outcome.status === 'pending') {
+      return { success: false, pending: true, gateway: 'whop', message: 'We’re waiting for Whop to confirm your payment. This usually takes a few seconds.' };
+    }
+    return { success: false, gateway: 'whop', message: outcome.message || 'Payment verification failed' };
   }
 
   /**
@@ -621,6 +720,13 @@ class PaymentRoutingService {
         contentType = paymentData.metadata.contentType;
         contentId = paymentData.metadata.contentId;
         amount = paymentData.amount_total / 100; // Convert from cents
+      } else if (gateway === 'whop') {
+        // Built by modules/whop/settle.js from our own checkout record: the
+        // item's price, not the buyer's Whop fee on top.
+        userId = parseInt(paymentData.metadata.userId);
+        contentType = paymentData.metadata.contentType;
+        contentId = paymentData.metadata.contentId;
+        amount = Number(paymentData.amountMinor) / 100;
       }
 
       console.log(`[Payment Routing] Processing ${currency} payment for user ${userId}, ${contentType} ${contentId}`);
@@ -638,7 +744,7 @@ class PaymentRoutingService {
         discountAmount = paymentData.metadata.discountAmount ? parseFloat(paymentData.metadata.discountAmount) : null;
         partnerCommission = paymentData.metadata.partnerCommission ? parseFloat(paymentData.metadata.partnerCommission) : null;
         couponPartnerUserId = paymentData.metadata.couponPartnerUserId ? parseInt(paymentData.metadata.couponPartnerUserId) : null;
-      } else if (gateway === 'stripe') {
+      } else if (gateway === 'stripe' || gateway === 'whop') {
         couponId = paymentData.metadata.couponId || null;
         originalPrice = paymentData.metadata.originalPrice ? parseFloat(paymentData.metadata.originalPrice) : null;
         discountAmount = paymentData.metadata.discountAmount ? parseFloat(paymentData.metadata.discountAmount) : null;
@@ -900,6 +1006,9 @@ class PaymentRoutingService {
 
       await transaction.commit();
 
+      // Conversion analytics (Whop attempts are closed by modules/whop/checkout.js). Never throws.
+      if (gateway !== 'whop') await require('./paymentAttemptService').markPaid(reference);
+
       if (isTestPayment) {
         console.log(`[Payment Routing] Test payment ${reference}: access granted, no wallet credits`);
         await gatewayMode.recordTestPayment({ reference, gateway, kind: 'purchase', userId, amount, currency });
@@ -1059,7 +1168,7 @@ class PaymentRoutingService {
    */
   getGatewayForCurrency(currency) {
     this.walletService.validateCurrency(currency);
-    return this.gatewayRouting[currency]?.gateway;
+    return require('./gatewaySelectionService').checkoutGateway(currency) || this.gatewayRouting[currency]?.gateway;
   }
 
   /**

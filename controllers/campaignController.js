@@ -102,31 +102,69 @@ exports.registerForCampaign = async (req, res) => {
         .catch((error) => console.warn('[Campaign] Could not link registration to account:', error.message));
     }
 
-    // Initialize Paystack transaction
-    const paystackResponse = await paystackClient.post('/transaction/initialize', {
-      email: registration.email,
-      amount: amountNgn * 100, // kobo
-      currency: 'NGN',
-      reference,
-      callback_url: `${process.env.CLIENT_URL}/campaign/success`,
-      metadata: {
-        type: 'campaign_registration',
-        registrationId: registration.id,
-        firstName: registration.firstName,
-        lastName: registration.lastName,
-        phoneNumber: registration.phoneNumber,
-        location: registration.location,
-        talent: registration.talent
+    // The gateway chosen for naira (admin → Payments → Gateways), failing over if it's down.
+    const gatewaySelection = require('../services/gatewaySelectionService');
+    const opened = await gatewaySelection.withFailover('NGN', async (gateway, { failoverFrom }) => {
+      if (gateway === 'whop') {
+        const whop = require('../modules/whop');
+        const checkout = await whop.checkout.start({
+          kind: 'campaign',
+          reference,
+          userId: req.user?.id ?? null,
+          title: 'Event registration',
+          currency: 'NGN',
+          amountMinor: Math.round(amountNgn * 100),
+          returnUrl: `${process.env.CLIENT_URL}/campaign/success`,
+          whopMetadata: { type: 'campaign_registration', registrationId: registration.id },
+          failoverFrom,
+        });
+        await registration.update({ paymentGateway: 'whop' });
+        return {
+          gateway: 'whop',
+          authorizationUrl: checkout.checkoutUrl,
+          checkoutConfigurationId: checkout.checkoutConfigurationId,
+          environment: checkout.environment,
+          returnUrl: checkout.returnUrl,
+          buyerFee: checkout.buyerFee,
+          total: checkout.total,
+        };
       }
+      const paystackResponse = await paystackClient.post('/transaction/initialize', {
+        email: registration.email,
+        amount: amountNgn * 100, // kobo
+        currency: 'NGN',
+        reference,
+        callback_url: `${process.env.CLIENT_URL}/campaign/success`,
+        metadata: {
+          type: 'campaign_registration',
+          registrationId: registration.id,
+          firstName: registration.firstName,
+          lastName: registration.lastName,
+          phoneNumber: registration.phoneNumber,
+          location: registration.location,
+          talent: registration.talent
+        }
+      });
+      const { authorization_url, access_code } = paystackResponse.data.data;
+      await require('../services/paymentAttemptService').track({
+        reference,
+        gateway: 'paystack',
+        mode: require('../services/gatewayModeService').modeFor('paystack'),
+        kind: 'campaign',
+        userId: req.user?.id ?? null,
+        title: 'Event registration',
+        currency: 'NGN',
+        amountMinor: Math.round(amountNgn * 100),
+        failoverFrom,
+      });
+      if (registration.paymentGateway !== 'paystack') await registration.update({ paymentGateway: 'paystack' });
+      return { gateway: 'paystack', authorizationUrl: authorization_url, accessCode: access_code };
     });
-
-    const { authorization_url, access_code } = paystackResponse.data.data;
 
     return res.status(200).json({
       success: true,
       message: 'Registration initiated. Complete your payment to confirm your spot.',
-      authorizationUrl: authorization_url,
-      accessCode: access_code,
+      ...opened,
       reference,
       registrationId: registration.id
     });

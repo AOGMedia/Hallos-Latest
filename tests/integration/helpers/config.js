@@ -36,6 +36,12 @@ const config = {
     stripeTest: 'sk_test_integration_fake',
     stripeWebhookLive: 'whsec_live_integration_fake',
     stripeWebhookTest: 'whsec_test_integration_fake',
+    whopLive: 'whop_live_integration_fake',
+    whopTest: 'whop_test_integration_fake',
+    whopAccountLive: 'biz_live_integration',
+    whopAccountTest: 'biz_test_integration',
+    whopWebhookLive: 'ws_live_integration_fake_secret',
+    whopWebhookTest: 'ws_test_integration_fake_secret',
   },
 };
 config.baseUrl = `http://127.0.0.1:${config.port}`;

@@ -114,6 +114,73 @@ exports.initializeCheckout = async (req, res) => {
 };
 
 /**
+ * The buyer is back from a Whop checkout. Whop adds ?payment=pay_…&status=…
+ * to the return link; the status is never trusted, the payment is fetched from
+ * Whop. Answers 200 when settled, 202 { pending: true } while Whop hasn't
+ * confirmed yet (the page asks again), 400 when it failed.
+ */
+async function respondWhopVerification(req, res, reference) {
+  const whop = require('../modules/whop');
+  try {
+    const outcome = await whop.checkout.confirm(reference, { paymentId: req.query.payment || req.body?.paymentId || null, via: 'verify' });
+    const attempt = outcome.attempt;
+    if (outcome.status === 'succeeded' && attempt.kind === 'campaign') {
+      // Same shape as the Paystack event branch below, so the success page and ticket render alike.
+      const registration = await require('../models/CampaignRegistration').findOne({ where: { paymentReference: reference } });
+      return res.status(200).json({
+        success: true,
+        gateway: 'whop',
+        kind: 'campaign',
+        alreadyProcessed: Boolean(outcome.already),
+        message: outcome.already ? 'Payment already confirmed. Welcome to the retreat!' : 'Payment confirmed! Check your email for retreat details.',
+        registration: registration
+          ? {
+              id: registration.id,
+              firstName: registration.firstName,
+              lastName: registration.lastName,
+              email: registration.email,
+              paymentStatus: registration.paymentStatus,
+              amount: Number(registration.amount),
+              currency: registration.currency,
+            }
+          : undefined,
+      });
+    }
+    if (outcome.status === 'succeeded') {
+      const purchase = attempt.kind === 'purchase' ? await Purchase.findOne({ where: { paymentReference: reference } }) : undefined;
+      return res.status(200).json({
+        success: true,
+        gateway: 'whop',
+        kind: attempt.kind,
+        message:
+          attempt.kind === 'topup'
+            ? `Wallet topped up successfully with ${attempt.amountMinor / 100} ${attempt.currency}`
+            : outcome.already
+              ? 'Payment already processed'
+              : 'Payment verified successfully',
+        purchase,
+        currency: attempt.currency,
+        amount: attempt.amountMinor / 100,
+        alreadyProcessed: Boolean(outcome.already),
+        testMode: attempt.mode === 'test' || undefined,
+      });
+    }
+    if (outcome.status === 'pending') {
+      return res.status(202).json({ success: false, pending: true, gateway: 'whop', message: 'We’re waiting for Whop to confirm your payment. This usually takes a few seconds.' });
+    }
+    return res.status(400).json({ success: false, gateway: 'whop', message: outcome.message || 'Payment verification failed' });
+  } catch (error) {
+    console.error('[Payment Verification] Whop verification error:', error.message);
+    // Whop didn't answer: the payment may well have gone through. The webhook
+    // and the reconciler will settle it, so the page keeps checking.
+    if (error.name === 'WhopUnavailableError' || (error.name === 'WhopApiError' && !error.definite)) {
+      return res.status(202).json({ success: false, pending: true, gateway: 'whop', message: 'We couldn’t reach Whop just now. If you paid, it will show up in a minute.' });
+    }
+    return res.status(error.name === 'WhopApiError' ? 400 : 500).json({ success: false, gateway: 'whop', message: error.message || 'Failed to verify payment' });
+  }
+}
+
+/**
  * Verify payment with automatic gateway detection
  * GET/POST /api/payments/verify/:reference
  */
@@ -122,6 +189,11 @@ exports.verifyPayment = async (req, res) => {
     const { reference } = req.params;
     const { currency } = req.query;
     const idempotencyKey = req.headers['idempotency-key'];
+
+    // ── WHOP: every Whop checkout (purchase, top-up, event) is verified from its own record ──
+    if (reference && (await require('../services/paymentAttemptService').findWhop(reference))) {
+      return respondWhopVerification(req, res, reference);
+    }
 
     if (!currency) {
       return res.status(400).json({
@@ -487,11 +559,21 @@ exports.getPaymentConfig = async (req, res) => {
       gatewayMapping[currency] = paymentRoutingService.getGatewayForCurrency(currency);
     });
 
+    // What a Whop checkout adds for the buyer, so the price shown before paying is the price paid.
+    const { rates } = require('../modules/whop/fees');
+    const buyerFees = {};
+    for (const currency of supportedCurrencies) {
+      if (gatewayMapping[currency] !== 'whop') continue;
+      const r = rates(currency);
+      buyerFees[currency] = { percent: r.percent, fixed: r.fixedMinor / 100 };
+    }
+
     return res.status(200).json({
       success: true,
       supportedCurrencies,
       gatewayMapping,
-      defaultCurrency: 'NGN'
+      defaultCurrency: 'NGN',
+      buyerFees
     });
   } catch (error) {
     console.error('Get payment config error:', error);

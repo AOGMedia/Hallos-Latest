@@ -168,11 +168,37 @@ async function enrol(user, row, body, transaction) {
 
   const problem = rules.cardProblem({ currency: input.currency, amountMinor });
   if (problem) throw new LiveQuizError(400, problem, { field: 'method' });
-  const gateway = rules.gatewayFor(input.currency);
+  // The gateway chosen for this currency in the admin (Paystack/Stripe unless switched to Whop).
+  const gateway = require('../../../services/gatewaySelectionService').checkoutGateway(input.currency) || rules.gatewayFor(input.currency);
   // Stripe chooses its own reference (the session id); it replaces this one once known.
-  const reference = gateway === 'paystack' ? `LQR-${paymentId}` : `LQS-${paymentId}`;
+  const reference = cardReference(gateway, paymentId);
   await insertPayment({ ...base, method: 'card', gateway, reference, status: 'initiated' }, transaction);
   return { status: 'checkout', row, payment: { ...base, gateway } };
+}
+
+/** Our reference for a card payment: LQR (Paystack), LQW (Whop), LQS (Stripe, replaced by its session id). */
+const cardReference = (gateway, paymentId) => (gateway === 'paystack' ? `LQR-${paymentId}` : gateway === 'whop' ? `LQW-${paymentId}` : `LQS-${paymentId}`);
+
+/**
+ * Opens the card checkout. If the chosen gateway is down and failover is on,
+ * the payment moves to the other gateway (new reference) and opens there.
+ */
+async function openCheckout(payment, contact, title) {
+  const selection = require('../../../services/gatewaySelectionService');
+  try {
+    return { payment, opened: await checkout.start({ payment, email: contact.email, title }) };
+  } catch (error) {
+    const fallback = selection.isOutage(error) ? selection.failoverGateway(payment.currency, payment.gateway) : null;
+    if (!fallback || fallback === payment.gateway) throw error;
+    console.warn(`[LiveQuiz] ${payment.gateway} is down; this card payment fails over to ${fallback}.`);
+    const moved = { ...payment, gateway: fallback };
+    await run("UPDATE live_quiz_payments SET gateway = :gateway, reference = :reference WHERE id = :id AND status = 'initiated'", {
+      id: payment.id,
+      gateway: fallback,
+      reference: cardReference(fallback, payment.id),
+    });
+    return { payment: moved, opened: await checkout.start({ payment: moved, email: contact.email, title }) };
+  }
 }
 
 /** After the commit: emails for a confirmed place, or open the card checkout. */
@@ -183,15 +209,22 @@ async function afterEnrol(user, episodeId, outcome) {
   }
 
   // Card: open the checkout outside the transaction (a slow gateway must not hold the lock).
-  const { payment } = outcome;
+  let { payment } = outcome;
   try {
     const contact = await emailOf(user.id);
     if (!contact?.email) throw new Error('No email on the account.');
-    const opened = await checkout.start({ payment, email: contact.email, title: outcome.row.title });
-    if (opened.reference !== `LQR-${payment.id}`) {
+    const result = await openCheckout(payment, contact, outcome.row.title);
+    payment = result.payment;
+    const { opened } = result;
+    if (opened.reference !== cardReference(payment.gateway, payment.id)) {
       await run('UPDATE live_quiz_payments SET reference = :reference WHERE id = :id', { id: payment.id, reference: opened.reference });
     }
-    return { status: 'checkout', url: opened.url };
+    return {
+      status: 'checkout',
+      url: opened.url,
+      gateway: payment.gateway,
+      ...(opened.whop ? { whop: opened.whop } : {}),
+    };
   } catch (error) {
     console.error('[LiveQuiz] Card checkout failed to open:', error.response?.data?.message || error.message);
     await run("UPDATE live_quiz_payments SET status = 'abandoned', last_error = :message WHERE id = :id AND status = 'initiated'", {

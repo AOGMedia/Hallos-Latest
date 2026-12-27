@@ -38,7 +38,7 @@ function serverEnv() {
   }
   // Never talk to real outside services.
   for (const key of Object.keys(env)) {
-    if (/^(BREVO_|STREAM_|R2_|AWS_|S3_|CLOUDINARY_|ZEGO_|SENTRY_|PAYSTACK_|STRIPE_|FLUTTERWAVE_)/.test(key)) env[key] = '';
+    if (/^(BREVO_|STREAM_|R2_|AWS_|S3_|CLOUDINARY_|ZEGO_|SENTRY_|PAYSTACK_|STRIPE_|FLUTTERWAVE_|WHOP_)/.test(key)) env[key] = '';
   }
   return {
     PATH: process.env.PATH,
@@ -76,6 +76,17 @@ function serverEnv() {
     STRIPE_TEST_SECRET_KEY: config.keys.stripeTest,
     STRIPE_WEBHOOK_SECRET: config.keys.stripeWebhookLive,
     STRIPE_TEST_WEBHOOK_SECRET: config.keys.stripeWebhookTest,
+    // Whop goes to the same local fake (under /whop). Made-up keys and accounts.
+    WHOP_API_BASE_FOR_TESTS: `${config.fakeGatewayUrl}/whop`,
+    WHOP_API_KEY: config.keys.whopLive,
+    WHOP_ACCOUNT_ID: config.keys.whopAccountLive,
+    WHOP_WEBHOOK_SECRET: config.keys.whopWebhookLive,
+    WHOP_WEBHOOK_ID: 'hook_live_integration',
+    WHOP_SANDBOX_API_KEY: config.keys.whopTest,
+    WHOP_SANDBOX_ACCOUNT_ID: config.keys.whopAccountTest,
+    WHOP_SANDBOX_WEBHOOK_SECRET: config.keys.whopWebhookTest,
+    // A Whop outage test opens the circuit breaker; a short cooldown lets the next tests run.
+    WHOP_BREAKER_COOLDOWN_MS_FOR_TESTS: '1500',
     // The quiz room's video calls and events go to the same local fake (made-up keys).
     LIVE_QUIZ_STREAM_BASE_FOR_TESTS: config.fakeGatewayUrl,
     // That fake is down between test files, so events sent then fail for real and

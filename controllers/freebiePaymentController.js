@@ -58,6 +58,45 @@ exports.initiatePurchase = async (req, res) => {
 };
 
 /**
+ * The buyer is back from checkout: has the purchase gone through?
+ * POST /api/freebies/:id/verify-purchase  { paymentReference }
+ *
+ * Whop checkouts are confirmed with Whop and settled here if the webhook
+ * hasn't yet. Paystack and Stripe purchases are settled only by their webhooks
+ * (paymentRoutingService), so here they are only looked up: settling them from
+ * this page as well could credit the creator twice. 202 { pending } until then.
+ */
+exports.verifyPurchase = async (req, res) => {
+  try {
+    const freebieId = req.params.id;
+    const userId = req.user.id;
+    const paymentReference = String(req.body.paymentReference || '').trim();
+    if (!paymentReference || paymentReference.length > 255) {
+      return res.status(400).json({ success: false, message: 'paymentReference is required' });
+    }
+
+    const whopAttempt = await require('../services/paymentAttemptService').findWhop(paymentReference);
+    if (whopAttempt) {
+      const result = await freebiePaymentService._verifyWhop({ freebieId, userId, attempt: whopAttempt });
+      return res.status(result.pending ? 202 : 200).json(result);
+    }
+
+    const { FreebieAccess } = require('../models/freebieIndex');
+    const access = await FreebieAccess.findOne({ where: { userId, freebieId } });
+    if (access) {
+      return res.status(200).json({ success: true, alreadyProcessed: true, message: 'Purchase verified. You now have full access.', freebieAccess: access });
+    }
+    return res.status(202).json({ success: false, pending: true, message: 'We’re confirming your payment. Your access will appear in a moment.' });
+  } catch (error) {
+    console.error('[FreebiePaymentController] verifyPurchase error:', error.message);
+    if (error.name === 'WhopUnavailableError' || (error.name === 'WhopApiError' && !error.definite)) {
+      return res.status(202).json({ success: false, pending: true, message: 'We couldn’t reach Whop just now. If you paid, your access will appear in a minute.' });
+    }
+    return res.status(error.statusCode || 500).json({ success: false, message: error.message || 'Failed to verify purchase' });
+  }
+};
+
+/**
  * Revoke access (admin — manual refund support)
  * DELETE /api/freebies/access/revoke
  */
