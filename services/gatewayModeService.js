@@ -38,13 +38,13 @@ class GatewayModeError extends Error {
   }
 }
 
-const GATEWAYS = ['paystack', 'stripe'];
+const GATEWAYS = ['paystack', 'stripe', 'whop'];
 const MODES = ['live', 'test'];
 const MAX_AGE_MS = 30 * 1000;
 
 const context = new AsyncLocalStorage();
 let ready = false;
-let modes = { paystack: 'live', stripe: 'live' };
+let modes = { paystack: 'live', stripe: 'live', whop: 'live' };
 let testers = new Set();
 let loadedAt = 0;
 let loading = null;
@@ -64,7 +64,16 @@ const KEYS = {
     // Stripe gives each webhook endpoint its own signing secret, per mode.
     webhook: { live: () => process.env.STRIPE_WEBHOOK_SECRET, test: () => process.env.STRIPE_TEST_WEBHOOK_SECRET },
   },
+  // Whop's test mode is its sandbox: a separate account, so the account id is part of the "key".
+  whop: {
+    live: () => require('../modules/whop/config').apiKey('live'),
+    test: () => (require('../modules/whop/config').canCharge('test') ? require('../modules/whop/config').apiKey('test') : ''),
+    webhook: { live: () => require('../modules/whop/config').webhookSecret('live'), test: () => require('../modules/whop/config').webhookSecret('test') },
+  },
 };
+
+const LABEL = { paystack: 'Paystack', stripe: 'Stripe', whop: 'Whop' };
+const TEST_KEY_ENV = { paystack: 'PAYSTACK_TEST_SECRET_KEY', stripe: 'STRIPE_TEST_SECRET_KEY', whop: 'WHOP_SANDBOX_API_KEY and WHOP_SANDBOX_ACCOUNT_ID' };
 
 const hasTestKeys = (gateway) => Boolean(KEYS[gateway].test());
 
@@ -87,7 +96,7 @@ function secretKeyFor(gateway) {
   const mode = modeFor(gateway);
   const key = KEYS[gateway][mode]();
   if (!key && mode === 'test') {
-    throw new GatewayModeError(503, `${gateway === 'stripe' ? 'Stripe' : 'Paystack'} test payments aren’t set up on the server yet.`);
+    throw new GatewayModeError(503, `${LABEL[gateway] || 'Gateway'} test payments aren’t set up on the server yet.`);
   }
   return key;
 }
@@ -108,6 +117,8 @@ function isTestPayment(gateway, data) {
   if (!data || typeof data !== 'object') return false;
   if (gateway === 'stripe') return data.livemode === false;
   if (gateway === 'paystack') return String(data.domain || '').toLowerCase() === 'test';
+  // Whop payments are read back from the environment they were made in (modules/whop/settle.js).
+  if (gateway === 'whop') return data.livemode === false;
   return false;
 }
 
@@ -143,7 +154,7 @@ function stripeWebhookMode(stripeWebhooks, payload, signature) {
 async function load() {
   const [settings] = await sequelize.query('SELECT gateway, mode FROM gateway_settings');
   const [accounts] = await sequelize.query('SELECT user_id FROM payment_test_accounts');
-  const next = { paystack: 'live', stripe: 'live' };
+  const next = { paystack: 'live', stripe: 'live', whop: 'live' };
   for (const row of settings) {
     // A gateway whose test keys were removed falls back to live.
     if (GATEWAYS.includes(row.gateway) && row.mode === 'test' && hasTestKeys(row.gateway)) next[row.gateway] = 'test';
@@ -189,6 +200,15 @@ async function recordTestPayment({ reference, gateway, kind, userId, amount, cur
 async function modeOfPayment(gateway, reference) {
   if (gateway === 'stripe' && /^(cs|pi|ch)_test_/.test(String(reference))) return 'test';
   if (gateway === 'stripe' && /^(cs|pi|ch)_live_/.test(String(reference))) return 'live';
+  if (gateway === 'whop') {
+    // Every Whop checkout records the environment it was opened in.
+    try {
+      const [rows] = await sequelize.query('SELECT mode FROM payment_attempts WHERE reference = :reference', { replacements: { reference } });
+      if (rows.length) return rows[0].mode === 'test' ? 'test' : 'live';
+    } catch {
+      // fall through to the test payments record
+    }
+  }
   try {
     const [rows] = await sequelize.query('SELECT 1 FROM test_payments WHERE reference = :reference', { replacements: { reference } });
     return rows.length ? 'test' : 'live';
@@ -234,11 +254,12 @@ async function getSettings() {
   return {
     gateways: GATEWAYS.map((gateway) => ({
       gateway,
-      currency: gateway === 'stripe' ? 'USD' : 'NGN',
+      currency: gateway === 'stripe' ? 'USD' : gateway === 'whop' ? 'NGN · USD' : 'NGN',
       mode: modes[gateway],
-      liveKey: describeKey(KEYS[gateway].live(), 'sk_live_'),
-      testKey: describeKey(KEYS[gateway].test(), 'sk_test_'),
-      testWebhookReady: gateway === 'stripe' ? Boolean(KEYS.stripe.webhook.test()) : Boolean(KEYS.paystack.test()),
+      // Whop's live and sandbox keys look the same, so there's no prefix to check.
+      liveKey: describeKey(KEYS[gateway].live(), gateway === 'whop' ? '' : 'sk_live_'),
+      testKey: describeKey(KEYS[gateway].test(), gateway === 'whop' ? '' : 'sk_test_'),
+      testWebhookReady: gateway === 'paystack' ? Boolean(KEYS.paystack.test()) : Boolean(KEYS[gateway].webhook.test()),
       canUseTest: hasTestKeys(gateway),
       testPaymentsLast30Days: recent.find((r) => r.gateway === gateway)?.count ?? 0,
     })),
@@ -252,7 +273,7 @@ async function setMode({ gateway, mode, note, actor }) {
   if (!GATEWAYS.includes(gateway)) throw new GatewayModeError(404, 'Unknown payment gateway.');
   if (!MODES.includes(mode)) throw new GatewayModeError(400, 'Choose live or test.');
   if (mode === 'test' && !hasTestKeys(gateway)) {
-    throw new GatewayModeError(409, `Add ${gateway === 'stripe' ? 'STRIPE_TEST_SECRET_KEY' : 'PAYSTACK_TEST_SECRET_KEY'} on the server first.`);
+    throw new GatewayModeError(409, `Add ${TEST_KEY_ENV[gateway]} on the server first.`);
   }
   const from = modes[gateway];
   if (from === mode) return getSettings();

@@ -243,6 +243,17 @@ router.post('/payments/test-accounts', requireSuperAdmin, adminPaymentController
 router.delete('/payments/test-accounts/:userId', requireSuperAdmin, adminPaymentController.removeTestAccount);
 router.get('/payments/stuck', requireSuperAdmin, adminPaymentController.listStuckPayments);
 router.post('/payments/stuck/settle', requireSuperAdmin, adminPaymentController.settleStuckPayment);
+// Which gateway serves naira and dollar checkouts and pays out naira withdrawals; Whop status; analytics.
+router.get('/payments/selection', requireSuperAdmin, adminPaymentController.gatewaySelection);
+router.put('/payments/selection/:key', requireSuperAdmin, adminPaymentController.setGatewaySelection);
+router.get('/payments/whop/status', requireSuperAdmin, adminPaymentController.whopStatus);
+router.post('/payments/whop/test-connection', requireSuperAdmin, adminPaymentController.whopTestConnection);
+router.get('/payments/whop/payout-methods', requireSuperAdmin, adminPaymentController.whopPayoutMethods);
+router.post('/payments/whop/reconcile', requireSuperAdmin, adminPaymentController.whopReconcile);
+router.get('/payments/payout-balance', requireSuperAdmin, adminPaymentController.payoutBalance);
+router.get('/payments/analytics', requireSuperAdmin, adminPaymentController.paymentAnalytics);
+router.get('/payments/attempts', requireSuperAdmin, adminPaymentController.paymentAttempts);
+router.get('/payments/disputes', requireSuperAdmin, adminPaymentController.paymentDisputes);
 router.get('/announcements', adminPaymentController.listAnnouncements);
 router.post('/announcements', adminPaymentController.createAnnouncement);
 router.put('/announcements/:id', adminPaymentController.updateAnnouncement);

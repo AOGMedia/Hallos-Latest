@@ -132,3 +132,67 @@ const handleStuck = (action) => async (req, res) => {
 exports.listStuckPayments = handleStuck((req) => stuck.listStuck({ days: req.query.days, refresh: req.query.refresh === '1' }));
 exports.settleStuckPayment = handleStuck((req) => stuck.settle({ gateway: req.body.gateway, reference: req.body.reference, actor: req.user }));
 exports.creditMissedEarnings = handleMissed((req) => missed.creditMissed({ purchaseIds: req.body.purchaseIds, actor: req.user }));
+
+// Which gateway serves each currency and pays out withdrawals, Whop status and
+// payment analytics (super admin only).
+const gatewaySelection = require('../services/gatewaySelectionService');
+const paymentAnalytics = require('../services/paymentAnalyticsService');
+const handleSelection = (action) => async (req, res) => {
+  try {
+    return res.status(200).json({ success: true, data: await action(req) });
+  } catch (error) {
+    if (error instanceof gatewaySelection.GatewaySelectionError) {
+      return res.status(error.status).json({ success: false, message: error.message });
+    }
+    if (error.name === 'WhopApiError' || error.name === 'WhopUnavailableError') {
+      return res.status(502).json({ success: false, message: `Whop: ${error.message}` });
+    }
+    console.error('[Admin Payments] Gateway request failed:', error);
+    return res.status(500).json({ success: false, message: 'Something went wrong. Please try again.' });
+  }
+};
+exports.gatewaySelection = handleSelection(() => gatewaySelection.getSettings());
+exports.setGatewaySelection = handleSelection((req) =>
+  gatewaySelection.set({ key: req.params.key, value: req.body.value, note: req.body.note, actor: req.user })
+);
+exports.whopStatus = handleSelection(async () => {
+  const whop = require('../modules/whop');
+  return {
+    live: whop.config.describe('live'),
+    test: whop.config.describe('test'),
+    health: { live: whop.client.health('live'), test: whop.client.health('test') },
+    reconcile: whop.reconcile.status(),
+    webhookUrl: `${String(process.env.API_PUBLIC_URL || process.env.BACKEND_URL || '').replace(/\/+$/, '') || '<your API address>'}/api/webhooks/whop`,
+  };
+});
+exports.whopTestConnection = handleSelection(async (req) => {
+  const mode = req.body?.mode === 'test' ? 'test' : 'live';
+  const whop = require('../modules/whop');
+  if (!whop.config.canCharge(mode)) {
+    throw new gatewaySelection.GatewaySelectionError(409, `Add ${whop.config.VARS[mode].key} and ${whop.config.VARS[mode].account} on the server first.`);
+  }
+  const started = Date.now();
+  await whop.api.testConnection(mode);
+  return { ok: true, mode, ms: Date.now() - started };
+});
+exports.whopPayoutMethods = handleSelection(async () => {
+  const whop = require('../modules/whop');
+  if (!whop.config.canCharge('live')) throw new gatewaySelection.GatewaySelectionError(409, 'Whop isn’t set up on the server yet.');
+  return { methods: await whop.api.nigerianBankPayoutMethods('live') };
+});
+exports.whopReconcile = handleSelection(() => require('../modules/whop').reconcile.runOnce());
+exports.payoutBalance = handleSelection((req) => require('../modules/whop').reconcile.checkBalance({ force: req.query.refresh === '1' }));
+exports.paymentAnalytics = handleSelection((req) =>
+  paymentAnalytics.overview({ days: req.query.days, gateway: req.query.gateway, includeTest: req.query.includeTest === '1' })
+);
+exports.paymentAttempts = handleSelection((req) =>
+  paymentAnalytics.listAttempts({
+    gateway: req.query.gateway,
+    status: req.query.status,
+    kind: req.query.kind,
+    page: req.query.page,
+    limit: req.query.limit,
+    includeTest: req.query.includeTest === '1',
+  })
+);
+exports.paymentDisputes = handleSelection((req) => paymentAnalytics.listDisputes({ status: req.query.status }));

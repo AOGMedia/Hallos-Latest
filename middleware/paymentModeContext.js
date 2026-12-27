@@ -13,6 +13,7 @@ const CHECKOUT_PATHS = [
   /^\/api\/payments\/initialize\/?$/,
   /^\/api\/payments\/verify\/[^/]+\/?$/,
   /^\/api\/freebies\/[^/]+\/purchase\/?$/,
+  /^\/api\/freebies\/[^/]+\/verify-purchase\/?$/,
   /^\/api\/wallet\/topup\/(initialize|verify)\/?$/,
   /^\/api\/courses\/purchase\/?$/,
   /^\/api\/campaigns\/register\/?$/,

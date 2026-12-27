@@ -22,13 +22,40 @@ const quizUrl = (episodeId) => `${clientUrl()}/quiz-classes/${episodeId}`;
 /** Paystack lets us choose the reference, so it is known before the gateway is called. */
 const paystackReference = (paymentId) => `LQR-${paymentId}`;
 
+const whop = () => require('../../whop');
+
 /**
- * Opens a checkout. Returns { reference, url }.
+ * Opens a checkout. Returns { reference, url } (and `whop` details for an embedded Whop checkout).
  * `payment`: { id, episodeId, userId, amountMinor, currency, gateway }.
  */
 function start({ payment, email, title }) {
   const metadata = { type: TYPE, paymentId: payment.id, episodeId: payment.episodeId, userId: String(payment.userId) };
   return gatewayMode.runCheckout(payment.userId, async () => {
+    if (payment.gateway === 'whop') {
+      // The buyer's Whop fee is added on top; the registration fee held is the price.
+      const opened = await whop().checkout.start({
+        kind: 'quiz_class',
+        reference: `LQW-${payment.id}`,
+        userId: payment.userId,
+        title: `Quiz class: ${String(title).slice(0, 60)}`,
+        currency: payment.currency,
+        amountMinor: payment.amountMinor,
+        metadata: { paymentId: payment.id, episodeId: payment.episodeId },
+        returnUrl: `${quizUrl(payment.episodeId)}?payment=done`,
+        whopMetadata: { type: TYPE, paymentId: payment.id },
+      });
+      return {
+        reference: opened.reference,
+        url: opened.checkoutUrl,
+        whop: {
+          checkoutConfigurationId: opened.checkoutConfigurationId,
+          environment: opened.environment,
+          returnUrl: opened.returnUrl,
+          buyerFee: opened.buyerFee,
+          total: opened.total,
+        },
+      };
+    }
     if (payment.gateway === 'paystack') {
       const reference = paystackReference(payment.id);
       const { data } = await paystack().post(
@@ -72,6 +99,17 @@ function start({ payment, email, title }) {
  * { reference, paymentId, paid, amountMinor, currency, isTest }.
  */
 function read(gateway, data) {
+  if (gateway === 'whop') {
+    // Built by modules/whop/settle.js after Whop confirmed the payment for the full amount.
+    return {
+      reference: data.reference,
+      paymentId: data.metadata?.paymentId ?? null,
+      paid: Boolean(data.paid),
+      amountMinor: Number(data.amountMinor),
+      currency: String(data.currency || '').toUpperCase(),
+      isTest: data.livemode === false,
+    };
+  }
   if (gateway === 'paystack') {
     return {
       reference: data.reference,
@@ -94,6 +132,12 @@ function read(gateway, data) {
 
 /** Asks the gateway how a payment stands (when the buyer comes back from checkout). */
 function verify({ gateway, reference, userId }) {
+  if (gateway === 'whop') {
+    // Whop confirms and settles in one step (modules/whop/checkout.confirm); nothing left to settle here.
+    return whop()
+      .checkout.confirm(reference, { via: 'verify' })
+      .then(() => ({ reference, paid: false }));
+  }
   return gatewayMode.runCheckout(userId, async () => {
     if (gateway === 'paystack') {
       const { data } = await paystack().get(`/transaction/verify/${encodeURIComponent(reference)}`, { timeout: TIMEOUT_MS });

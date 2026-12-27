@@ -412,6 +412,8 @@ exports.approvePayout = async (req, res) => {
       const payoutService = require('../services/payoutService');
       if (payout.paymentGateway === 'paystack') {
         result = await payoutService.processPaystackPayout(id);
+      } else if (payout.paymentGateway === 'whop') {
+        result = await require('../modules/whop').payouts.process(id);
       } else {
         result = await payoutService.processStripePayout(id);
       }

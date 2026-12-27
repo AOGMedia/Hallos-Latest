@@ -106,10 +106,42 @@ class FreebiePaymentService {
       couponApplied = true;
     }
 
-    // Route to correct gateway
-    if (currency === 'NGN') {
-      return await this._initiatePaystack({ freebieId, userId, userEmail, originalPrice: convertedPrice, finalPrice, currency, couponId, couponApplied });
-    } else if (currency === 'USD') {
+    if (!['NGN', 'USD'].includes(currency)) {
+      const err = new Error('Unsupported currency. Use NGN or USD');
+      err.statusCode = 400;
+      throw err;
+    }
+
+    // The gateway chosen for this currency (admin → Payments → Gateways), failing over if it's down.
+    const gatewaySelection = require('./gatewaySelectionService');
+    return gatewaySelection.withFailover(currency, (gateway, { failoverFrom }) =>
+      this._initiateWith(gateway, { freebie, freebieId, userId, userEmail, originalPrice: convertedPrice, finalPrice, currency, couponId, couponApplied, failoverFrom })
+    );
+  }
+
+  async _initiateWith(gateway, { freebie, freebieId, userId, userEmail, originalPrice, finalPrice, currency, couponId, couponApplied, failoverFrom }) {
+    if (gateway === 'whop') {
+      return this._initiateWhop({ freebie, freebieId, userId, originalPrice, finalPrice, currency, couponId, couponApplied, failoverFrom });
+    }
+    const track = (reference) =>
+      require('./paymentAttemptService').track({
+        reference,
+        gateway,
+        mode: require('./gatewayModeService').modeFor(gateway),
+        kind: 'freebie',
+        userId,
+        contentType: 'freebie',
+        contentId: freebieId,
+        title: freebie?.title,
+        currency,
+        amountMinor: Math.round(finalPrice * 100),
+        failoverFrom,
+      });
+    if (gateway === 'paystack') {
+      const result = await this._initiatePaystack({ freebieId, userId, userEmail, originalPrice, finalPrice, currency, couponId, couponApplied });
+      await track(result.data.reference);
+      return result;
+    } else if (gateway === 'stripe') {
       // Stripe minimum charge is $0.50 USD
       const STRIPE_MIN_USD = 0.50;
       if (finalPrice < STRIPE_MIN_USD) {
@@ -117,12 +149,49 @@ class FreebiePaymentService {
         err.statusCode = 400;
         throw err;
       }
-      return await this._initiateStripe({ freebieId, userId, userEmail, originalPrice: convertedPrice, finalPrice, currency, couponId, couponApplied });
-    } else {
-      const err = new Error('Unsupported currency. Use NGN or USD');
-      err.statusCode = 400;
-      throw err;
+      const result = await this._initiateStripe({ freebieId, userId, userEmail, originalPrice, finalPrice, currency, couponId, couponApplied });
+      await track(result.data.reference);
+      return result;
     }
+    throw new Error(`Unknown gateway ${gateway}`);
+  }
+
+  /** A freebie through Whop: the buyer's Whop fee is added on top; the creator is credited the price. */
+  async _initiateWhop({ freebie, freebieId, userId, originalPrice, finalPrice, currency, couponId, couponApplied, failoverFrom }) {
+    const whop = require('../modules/whop');
+    const reference = `freebie_${freebieId}_${userId}_${Date.now()}`;
+    const opened = await whop.checkout.start({
+      kind: 'freebie',
+      reference,
+      userId,
+      title: freebie?.title || 'Library item',
+      currency,
+      amountMinor: Math.round(finalPrice * 100),
+      contentType: 'freebie',
+      contentId: freebieId,
+      metadata: { couponId: couponId ? String(couponId) : null, originalPrice, couponApplied },
+      returnParams: { contentType: 'freebie', contentId: freebieId },
+      failoverFrom,
+    });
+    return {
+      success: true,
+      gateway: 'whop',
+      currency,
+      originalPrice,
+      finalPrice,
+      couponApplied,
+      buyerFee: opened.buyerFee,
+      total: opened.total,
+      data: {
+        authorizationUrl: opened.checkoutUrl,
+        sessionUrl: opened.checkoutUrl,
+        reference,
+        checkoutConfigurationId: opened.checkoutConfigurationId,
+        environment: opened.environment,
+        returnUrl: opened.returnUrl,
+      },
+      ...(failoverFrom ? { failoverFrom } : {}),
+    };
   }
 
   async _initiatePaystack({ freebieId, userId, userEmail, originalPrice, finalPrice, currency, couponId, couponApplied }) {
@@ -234,6 +303,10 @@ class FreebiePaymentService {
       };
     }
 
+    // A Whop checkout is confirmed from its own record (modules/whop), which settles it through completePurchase.
+    const whopAttempt = await require('./paymentAttemptService').findWhop(paymentReference);
+    if (whopAttempt) return this._verifyWhop({ freebieId, userId, attempt: whopAttempt });
+
     // Verify with gateway
     let amountPaid;
     let couponId = null;
@@ -254,6 +327,45 @@ class FreebiePaymentService {
       err.statusCode = 400;
       throw err;
     }
+
+    return this.completePurchase({ freebie, freebieId, userId, paymentReference, currency, amountPaid, couponId, isTest });
+  }
+
+  async _verifyWhop({ freebieId, userId, attempt }) {
+    if (attempt.kind !== 'freebie' || attempt.userId !== Number(userId) || attempt.contentId !== String(freebieId)) {
+      const err = new Error('This payment isn’t for this item.');
+      err.statusCode = 403;
+      throw err;
+    }
+    const outcome = await require('../modules/whop/checkout').confirm(attempt.reference, { via: 'verify' });
+    if (outcome.status === 'succeeded') {
+      const access = await FreebieAccess.findOne({ where: { userId, freebieId } });
+      return { success: true, alreadyProcessed: Boolean(outcome.already), message: 'Purchase verified. You now have full access.', freebieAccess: access };
+    }
+    if (outcome.status === 'pending') {
+      return { success: false, pending: true, message: 'We’re waiting for Whop to confirm your payment. This usually takes a few seconds.' };
+    }
+    const err = new Error(outcome.message || 'Payment not successful');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  /**
+   * Grants access and credits the creator for a verified payment. Safe to call
+   * twice: an existing access record means it was already done.
+   * Used by verifyPurchase (Paystack, Stripe) and by modules/whop/settle.js.
+   */
+  async completePurchase({ freebie: loaded, freebieId, userId, paymentReference, currency, amountPaid, couponId = null, isTest = false }) {
+    const freebie = loaded || (await Freebie.findByPk(freebieId, {
+      include: [{ model: User, as: 'creator', attributes: ['id', 'email', 'firstname', 'lastname'] }]
+    }));
+    if (!freebie) {
+      const err = new Error('Freebie not found');
+      err.statusCode = 404;
+      throw err;
+    }
+    const existing = await FreebieAccess.findOne({ where: { userId, freebieId } });
+    if (existing) return { success: true, alreadyProcessed: true, freebieAccess: existing };
 
     // Atomic: create access record + credit creator wallet
     let freebieAccess;

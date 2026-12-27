@@ -1,5 +1,5 @@
 /**
- * Stuck payments: money that reached Paystack or Stripe but never became a
+ * Stuck payments: money that reached Paystack, Stripe or Whop but never became a
  * purchase, wallet top-up or campaign registration on Hallos (a webhook that
  * never arrived, a buyer who closed the tab before the return page, a crash).
  *
@@ -120,6 +120,39 @@ async function stripePayments(since) {
   return out;
 }
 
+/** Paid Whop payments in the window (live only). */
+async function whopPayments(since) {
+  return require('../modules/whop/api').listPaidPayments({ mode: 'live', since, max: MAX_PER_GATEWAY });
+}
+
+const WHOP_KINDS = { purchase: 'purchase', freebie: 'purchase', topup: 'topup', campaign: 'campaign', quiz_class: 'quiz_class' };
+
+/**
+ * Whop payments that a Hallos checkout opened but that were never settled.
+ * Matched through our own checkout record (payment_attempts), never Whop's word alone.
+ */
+async function whopStuck(payments) {
+  const attempts = require('./paymentAttemptService');
+  const out = [];
+  for (const p of payments) {
+    const reference = p.metadata?.reference;
+    if (!reference) continue;
+    const attempt = await attempts.findWhop(reference);
+    if (!attempt || attempt.status === 'succeeded' || attempt.mode !== 'live') continue;
+    out.push({
+      gateway: 'whop',
+      reference,
+      amount: attempt.amountMinor / 100,
+      currency: attempt.currency,
+      paidAt: p.paidAt,
+      email: p.customerEmail,
+      metadata: { userId: attempt.userId, contentType: attempt.contentType, contentId: attempt.contentId },
+      kind: WHOP_KINDS[attempt.kind] || attempt.kind,
+    });
+  }
+  return out;
+}
+
 // --- Matching against our records ------------------------------------------------------
 
 async function recorded(payments) {
@@ -189,14 +222,21 @@ async function listStuck({ days = 30, refresh = false } = {}) {
       return [];
     }
   };
-  const [paystack, stripe] = await Promise.all([fetchSafely('Paystack', paystackPayments), fetchSafely('Stripe', stripePayments)]);
+  const whopLive = require('../modules/whop/config').canCharge('live');
+  const [paystack, stripe, whop] = await Promise.all([
+    fetchSafely('Paystack', paystackPayments),
+    fetchSafely('Stripe', stripePayments),
+    whopLive ? fetchSafely('Whop', whopPayments) : Promise.resolve([]),
+  ]);
   const ours = [...paystack, ...stripe].filter((p) => p.kind);
   const found = await recorded(ours);
-  const stuck = ours.filter((p) => !isRecorded(p, found)).sort((a, b) => String(b.paidAt).localeCompare(String(a.paidAt)));
+  const stuck = [...ours.filter((p) => !isRecorded(p, found)), ...(await whopStuck(whop))].sort((a, b) =>
+    String(b.paidAt).localeCompare(String(a.paidAt))
+  );
 
   const result = {
     days: window,
-    scanned: { paystack: paystack.length, stripe: stripe.length },
+    scanned: { paystack: paystack.length, stripe: stripe.length, whop: whop.length },
     items: await describe(stuck),
     errors,
     checkedAt: new Date().toISOString(),
@@ -326,10 +366,28 @@ async function settleCampaign({ reference }) {
   return { settled: true, already: false };
 }
 
+/** Whop: confirm with Whop and settle through the normal Whop settlement (modules/whop/checkout.js). */
+async function settleWhop({ reference, actor }) {
+  let outcome;
+  try {
+    outcome = await require('../modules/whop/checkout').confirm(reference, { via: 'staff' });
+  } catch (error) {
+    throw new StuckPaymentError(502, 'Couldn’t confirm this payment with Whop. Try again shortly.');
+  }
+  if (outcome.status === 'not_found') throw new StuckPaymentError(404, 'No Hallos checkout uses this payment.');
+  if (outcome.status === 'pending') throw new StuckPaymentError(409, 'Whop doesn’t show this payment as paid yet.');
+  if (outcome.status === 'failed') throw new StuckPaymentError(409, outcome.message || 'Whop says this payment didn’t go through.');
+  cache.clear();
+  const kind = WHOP_KINDS[outcome.attempt.kind] || outcome.attempt.kind;
+  console.log(`[Stuck payments] ${actor.id} settled whop ${reference} (${kind}): already=${Boolean(outcome.already)}`);
+  return { kind, settled: !outcome.already, already: Boolean(outcome.already) };
+}
+
 async function settle({ gateway, reference, actor }) {
-  if (!['paystack', 'stripe'].includes(gateway)) throw new StuckPaymentError(400, 'Unknown payment gateway.');
+  if (!['paystack', 'stripe', 'whop'].includes(gateway)) throw new StuckPaymentError(400, 'Unknown payment gateway.');
   const ref = String(reference || '').trim();
   if (!ref || ref.length > 255) throw new StuckPaymentError(400, 'Missing payment reference.');
+  if (gateway === 'whop') return settleWhop({ reference: ref, actor });
 
   let verified;
   try {
@@ -357,4 +415,5 @@ async function settle({ gateway, reference, actor }) {
   return { kind, ...outcome };
 }
 
-module.exports = { listStuck, settle, StuckPaymentError };
+// settleCampaign is also how Whop confirms an event registration (modules/whop/settle.js).
+module.exports = { listStuck, settle, settleCampaign, StuckPaymentError };

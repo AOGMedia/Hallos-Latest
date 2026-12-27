@@ -36,7 +36,7 @@ const Payout = sequelize.define('Payout', {
     defaultValue: 'NGN'
   },
   paymentGateway: {
-    type: DataTypes.ENUM('paystack', 'stripe'),
+    type: DataTypes.ENUM('paystack', 'stripe', 'whop'),
     allowNull: false,
     field: 'payment_gateway'
   },

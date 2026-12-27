@@ -206,7 +206,7 @@ const STATEMENTS = [
     episode_id UUID NOT NULL REFERENCES live_quiz_episodes(id),
     user_id INTEGER NOT NULL,
     method VARCHAR(6) NOT NULL CHECK (method IN ('wallet', 'card')),
-    gateway VARCHAR(10) CHECK (gateway IN ('paystack', 'stripe')),
+    gateway VARCHAR(10) CHECK (gateway IN ('paystack', 'stripe', 'whop')),
     reference VARCHAR(120) NOT NULL,
     amount_minor BIGINT NOT NULL CHECK (amount_minor > 0),
     currency VARCHAR(3) NOT NULL CHECK (currency IN ('NGN', 'USD')),
@@ -226,6 +226,15 @@ const STATEMENTS = [
     refunded_at TIMESTAMPTZ
   )`,
   'CREATE UNIQUE INDEX IF NOT EXISTS live_quiz_payments_reference ON live_quiz_payments (reference)',
+  // Tables made before Whop: widen the gateway check once (a no-op when it already allows whop).
+  `DO $whop$
+   BEGIN
+     IF EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'live_quiz_payments_gateway_check'
+                 AND pg_get_constraintdef(oid) NOT LIKE '%whop%') THEN
+       ALTER TABLE live_quiz_payments DROP CONSTRAINT live_quiz_payments_gateway_check;
+       ALTER TABLE live_quiz_payments ADD CONSTRAINT live_quiz_payments_gateway_check CHECK (gateway IN ('paystack', 'stripe', 'whop'));
+     END IF;
+   END $whop$`,
   'CREATE INDEX IF NOT EXISTS live_quiz_payments_registration ON live_quiz_payments (registration_id)',
   'CREATE INDEX IF NOT EXISTS live_quiz_payments_episode ON live_quiz_payments (episode_id, status)',
   "CREATE INDEX IF NOT EXISTS live_quiz_payments_refunds ON live_quiz_payments (next_attempt_at) WHERE status IN ('refund_pending', 'refund_sent')",

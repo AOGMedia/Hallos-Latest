@@ -64,7 +64,7 @@ const WalletTransaction = sequelize.define('WalletTransaction', {
     defaultValue: 'pending'
   },
   gateway: {
-    type: DataTypes.ENUM('paystack', 'stripe'),
+    type: DataTypes.ENUM('paystack', 'stripe', 'whop'),
     allowNull: true
   },
   external_reference: {

@@ -292,6 +292,44 @@ describe('paying by card', () => {
     expect(await balance(host.id, 'NGN')).toBe(0);
   });
 
+  test('Whop: when naira is switched to Whop, the buyer pays the fee on top and the webhook confirms the place once', async () => {
+    const { getSuperAdmin } = require('./helpers/client');
+    const { whopWebhook, whopPay, whopCheckoutFor } = require('./helpers/fakeGateways');
+    const root = await getSuperAdmin();
+    const switched = await api('PUT', '/api/admin/payments/selection/checkout_ngn', { token: root.token, body: { value: 'whop', note: 'Quiz test' } });
+    expect(switched.status).toBe(200);
+    try {
+      const price = paidPrice();
+      const q = await openQuiz({ pricePoints: price });
+      const fee = feeIn(price, 'NGN');
+      const player = await contestant();
+
+      const res = await as(player).post(`/classes/${q.id}/register`, { method: 'card', currency: 'NGN' });
+      expect(res.status).toBe(200);
+      expect(res.body.data).toMatchObject({ status: 'checkout', gateway: 'whop', url: expect.stringMatching(/^https:\/\/whop\.fake\/checkout\//) });
+      expect(res.body.data.whop.checkoutConfigurationId).toMatch(/^ch_/);
+
+      const [payment] = await paymentsOf(q.id, player.id);
+      expect(payment).toMatchObject({ method: 'card', gateway: 'whop', status: 'initiated', currency: 'NGN', reference: `LQW-${payment.id}` });
+      const checkout = whopCheckoutFor(payment.reference);
+      expect(Math.round(checkout.body.variant.initial_price * 100)).toBeGreaterThan(Math.round(fee * 100)); // the Whop fee on top
+      expect(checkout.body.redirect_url).toContain(`/quiz-classes/${q.id}?payment=done`);
+
+      const paymentId = whopPay(checkout.id);
+      const hook = whopWebhook({ type: 'payment.succeeded', data: { id: paymentId, metadata: { reference: payment.reference } } });
+      expect((await deliver('whop', hook)).status).toBe(200);
+      expect((await deliver('whop', whopWebhook({ type: 'payment.succeeded', data: { id: paymentId, metadata: { reference: payment.reference } } }))).status).toBe(200);
+
+      const page = (await as(player).get(`/public/classes/${q.id}`)).body.data;
+      // The fee held for the quiz is the price; the buyer's Whop fee never reaches anyone's balance.
+      expect(page.registration).toMatchObject({ status: 'confirmed', method: 'card', payment: { status: 'paid', amount: fee, currency: 'NGN' } });
+      expect(await paymentsOf(q.id, player.id)).toHaveLength(1);
+      expect(await balance(host.id, 'NGN')).toBe(0);
+    } finally {
+      await api('PUT', '/api/admin/payments/selection/checkout_ngn', { token: root.token, body: { value: 'paystack', note: 'Quiz test done' } });
+    }
+  });
+
   test('Stripe: coming back from checkout confirms the place (no webhook needed)', async () => {
     const price = Math.max(paidPrice(), Math.ceil(0.5 / config.pointValue.USD));
     const q = await openQuiz({ pricePoints: price });

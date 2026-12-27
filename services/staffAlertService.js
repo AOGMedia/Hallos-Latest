@@ -81,6 +81,34 @@ const ALERTS = {
     path: '/marketplace/decisions',
     action: 'Open decisions',
   },
+  'payments.failover': {
+    label: 'A payment gateway is down and checkouts fail over',
+    description: 'The gateway chosen for a currency stopped answering, so checkouts moved to the other gateway (only when failover is on).',
+    permission: 'payments.view',
+    path: '/payments?tab=gateways',
+    action: 'Open gateways',
+  },
+  'payments.problem': {
+    label: 'A payment needs attention',
+    description: 'A payment arrived for the wrong amount, Whop webhooks keep failing, or a payment couldn’t be settled automatically.',
+    permission: 'payments.view',
+    path: '/payments?tab=analytics',
+    action: 'Open payments',
+  },
+  'payments.dispute': {
+    label: 'A buyer disputes a payment',
+    description: 'A chargeback was opened with the card issuer. Evidence is due by a deadline or the money is lost.',
+    permission: 'payments.view',
+    path: '/payments?tab=disputes',
+    action: 'Open disputes',
+  },
+  'payments.balance_low': {
+    label: 'The payout balance can’t cover what creators are owed',
+    description: 'The balance withdrawals are paid from is lower than creators’ wallets plus pending withdrawals. Top it up so withdrawals don’t fail.',
+    permission: 'payouts.view',
+    path: '/payments?tab=analytics',
+    action: 'Open payments',
+  },
 };
 
 const select = (sql, replacements) => sequelize.query(sql, { replacements, type: QueryTypes.SELECT });

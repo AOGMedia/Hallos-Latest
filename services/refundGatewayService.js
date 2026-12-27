@@ -1,6 +1,6 @@
 /**
  * Sends refunds back through the gateway that took the payment ("the money
- * leaves where it entered"): Paystack for its payments, Stripe for its own.
+ * leaves where it entered"): Paystack, Stripe or Whop, each for its own.
  *
  * Every failure is sorted into one of two kinds, because the caller acts
  * differently on each:
@@ -137,18 +137,73 @@ async function stripeRefundStatus(refundId) {
   }
 }
 
+// --- Whop ---------------------------------------------------------------------
+
+/**
+ * Whop refunds by its payment id, which our checkout record holds. The whole
+ * payment goes back, the buyer's Whop fee included. Retries are safe: the call
+ * carries an idempotency key, and a payment Whop already shows as fully
+ * refunded counts as done.
+ */
+async function whopRefund({ reference, idempotencyKey, note }) {
+  const attempts = require('./paymentAttemptService');
+  const api = require('../modules/whop/api');
+  const attempt = await attempts.findWhop(reference);
+  if (!attempt) throw new GatewayRefundError('This isn’t a Whop payment Hallos knows about.', true);
+  if (!attempt.providerPaymentId) throw new GatewayRefundError('Whop has no completed payment for this checkout.', true);
+  try {
+    const result = await api.refundPayment({
+      paymentId: attempt.providerPaymentId,
+      mode: attempt.mode,
+      idempotencyKey: `hallos-refund-${idempotencyKey}`,
+      currency: attempt.currency,
+      note,
+    });
+    await attempts.update(reference, { status: 'refunded' }).catch(() => {});
+    return { id: result.id || attempt.providerPaymentId, status: result.status || 'succeeded' };
+  } catch (error) {
+    if (error instanceof GatewayRefundError) throw error;
+    if (error.definite) {
+      try {
+        const payment = await api.retrievePayment(attempt.providerPaymentId, attempt.mode);
+        if (payment && payment.totalMinor != null && payment.refundedMinor >= payment.totalMinor) {
+          await attempts.update(reference, { status: 'refunded' }).catch(() => {});
+          return { id: null, status: 'already_reversed' };
+        }
+      } catch {
+        // keep Whop's refusal below
+      }
+      throw new GatewayRefundError(error.message || 'Whop refused to refund this payment.', true);
+    }
+    throw new GatewayRefundError('Whop didn’t answer while trying to refund this payment.', false);
+  }
+}
+
+async function whopRefundStatus(refundId) {
+  // Whop refunds are immediate; only a refund id (rf_…) can be looked up.
+  if (!/^rf_/.test(String(refundId || ''))) return 'succeeded';
+  try {
+    return (await require('../modules/whop/api').retrieveRefund(refundId)).status;
+  } catch (error) {
+    if (error.definite) throw new GatewayRefundError(error.message || 'Whop refused to check the refund.', true);
+    throw new GatewayRefundError('Whop didn’t answer while trying to check the refund.', false);
+  }
+}
+
 // --- Public -------------------------------------------------------------------
 
 /** Refund the whole payment. Returns { id, status } as the gateway reported them. */
 async function refund({ gateway, reference, idempotencyKey, note }) {
   if (gateway === 'paystack') return paystackRefund({ reference, note });
   if (gateway === 'stripe') return stripeRefund({ reference, idempotencyKey });
+  if (gateway === 'whop') return whopRefund({ reference, idempotencyKey, note });
   throw new GatewayRefundError(`Refunds aren’t supported for ${gateway || 'this'} payments.`, true);
 }
 
 async function refundStatus({ gateway, refundId }) {
   if (gateway === 'paystack') return paystackRefundStatus(refundId);
   if (gateway === 'stripe') return stripeRefundStatus(refundId);
+  if (gateway === 'whop') return whopRefundStatus(refundId);
   throw new GatewayRefundError(`Refunds aren’t supported for ${gateway || 'this'} payments.`, true);
 }
 

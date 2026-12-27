@@ -272,7 +272,17 @@ exports.purchaseCourse = async (req, res) => {
         cached: result.cached || false,
         // Handle different payment URL field names from different gateways
         paymentUrl: result.data?.authorizationUrl || result.data?.authorization_url || result.data?.checkoutUrl || result.data?.paymentUrl || result.data?.url,
-        reference: result.data?.reference || result.data?.sessionId
+        reference: result.data?.reference || result.data?.sessionId,
+        // Whop: the checkout to embed, where Whop returns the buyer, and the total with its fee.
+        ...(result.gateway === 'whop'
+          ? {
+              checkoutConfigurationId: result.data?.checkoutConfigurationId,
+              environment: result.data?.environment,
+              returnUrl: result.data?.returnUrl,
+              total: result.data?.pricing?.total,
+              buyerFee: result.data?.pricing?.buyerFee
+            }
+          : {})
       }
     };
 
