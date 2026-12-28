@@ -8,7 +8,9 @@
  * Steps, each with its own idempotency key so a retry never pays twice:
  *   1. Pick Whop's Nigerian bank payout method (the creator's bank if Whop lists it).
  *   2. Ask Whop which fields that method needs and fill them from the withdrawal.
- *      If Whop needs something Hallos doesn't collect, stop with a clear message.
+ *      For Nigerian bank deposits Whop asks for the account number and the CBN
+ *      bank code (checked against the live account, Dec 2026). If Whop needs
+ *      something Hallos doesn't collect, stop with a clear message.
  *   3. Save the bank account as a third-party recipient.
  *   4. Get a quote for exactly the creator's net amount, then create the payout.
  * Whop's payout.* webhooks (and the reconciler) finish the withdrawal: completed
@@ -55,12 +57,14 @@ function optionValue(field, wanted) {
 }
 
 /** Fills Whop's required fields for this withdrawal, or throws naming what's missing. */
-function fillFields(required, payout) {
+function fillFields(required, payout, { bankCode = null } = {}) {
   const fields = {};
   for (const field of required) {
     const key = `${field.id || ''} ${field.type || ''} ${field.label || ''}`.toLowerCase();
     let value = null;
     if (/account_number|account number|nuban/.test(key)) value = payout.accountNumber;
+    else if (/routing|bank_code|bank code|cbn|sort_code|sort code/.test(key)) value = bankCode;
+    else if (/bill_reference|reference_number|message/.test(key)) value = 'Hallos withdrawal';
     else if (/account_name|account name|holder/.test(key)) value = payout.accountName;
     else if (/account_type|account type/.test(key)) value = optionValue(field, 'savings') || optionValue(field, 'checking') || 'Savings';
     else if (/bank/.test(key) && field.input_type === 'options') value = optionValue(field, payout.bankName);
@@ -78,8 +82,24 @@ function splitName(full) {
   return { first: parts.slice(0, -1).join(' ').slice(0, 100), last: parts[parts.length - 1].slice(0, 100) };
 }
 
-/** Sends a pending withdrawal through Whop. Returns { success, payout, whopPayout }. Throws on failure (funds are released by the caller). */
-async function process(payoutId) {
+/** The bank's code: as the creator chose it, else looked up from the bank name we stored. */
+async function resolveBankCode(payout, given) {
+  if (given) return String(given).trim();
+  const stored = String(payout.bankName || '').match(/^Bank Code:\s*(\S+)/);
+  if (stored) return stored[1];
+  try {
+    return await require('../../services/payoutService').getBankCode(payout.bankName);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Sends a pending withdrawal through Whop. Returns { success, payout, whopPayout }.
+ * Throws on failure (funds are released by the caller).
+ * `bankCode`: the bank code the creator picked (it isn't stored on the payout).
+ */
+async function process(payoutId, { bankCode = null } = {}) {
   const Payout = require('../../models/Payout');
   const User = require('../../models/User');
   const payout = await Payout.findByPk(payoutId);
@@ -92,7 +112,7 @@ async function process(payoutId) {
     const method = pickMethod(methods, payout.bankName);
     if (!method) throw new WhopPayoutError('Whop can’t pay out to Nigerian bank accounts for this account.');
     const required = await api.payoutRequiredFields(MODE, method.id);
-    const fields = fillFields(required, payout);
+    const fields = fillFields(required, payout, { bankCode: await resolveBankCode(payout, bankCode) });
     const user = await User.findByPk(payout.userId, { attributes: ['email'] });
     const name = splitName(payout.accountName);
     const saved = await api.createPayoutMethod({
@@ -195,4 +215,4 @@ async function syncFromWhop(whopPayoutId, mode = MODE) {
   return `payout_${current.status || 'pending'}`;
 }
 
-module.exports = { process, syncFromWhop, fillFields, pickMethod, splitName, WhopPayoutError };
+module.exports = { process, syncFromWhop, fillFields, pickMethod, splitName, resolveBankCode, WhopPayoutError };

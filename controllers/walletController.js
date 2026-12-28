@@ -209,7 +209,8 @@ exports.initiateWithdrawal = async (req, res) => {
       if (gateway === 'paystack') {
         result = await processPaystackPayout(payout.id);
       } else if (gateway === 'whop') {
-        result = await require('../modules/whop').payouts.process(payout.id);
+        // The bank code isn't stored on the payout; Whop needs it (CBN bank code).
+        result = await require('../modules/whop').payouts.process(payout.id, { bankCode });
       } else if (gateway === 'stripe') {
         result = await processStripePayout(payout.id);
       }
