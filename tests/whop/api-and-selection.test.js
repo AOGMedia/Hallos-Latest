@@ -149,6 +149,21 @@ describe('Whop payouts to Nigerian banks', () => {
     expect(fields).toEqual({ fld_bank_account_number: '0123456789', fld_bank_account_name: 'Ada Lovelace Obi', fld_bank_account_type: 'Savings', fld_bank: 'gtb' });
   });
 
+  test('fills Whop’s Nigerian bank deposit fields (as the live account asks for them)', () => {
+    const required = [
+      { id: 'fld_bank_account_number', label: 'Bank Account Number', type: 'bank_account_number', input_type: 'text', required: true },
+      { id: 'fld_bank_routing_number', label: 'CBN Bank Code', type: 'bank_routing_number', input_type: 'text', required: true },
+      { id: 'fld_bill_reference_number', label: 'Message To Receiver', type: 'bill_reference_number', input_type: 'text', required: false },
+    ];
+    expect(fillFields(required, payout, { bankCode: '058' })).toEqual({
+      fld_bank_account_number: '0123456789',
+      fld_bank_routing_number: '058',
+      fld_bill_reference_number: 'Hallos withdrawal',
+    });
+    // Without a bank code the payout stops with a clear message (and the money goes back).
+    expect(() => fillFields(required, payout, {})).toThrow(/CBN Bank Code/);
+  });
+
   test('stops with a clear message when Whop needs something Hallos doesn’t have', () => {
     expect(() => fillFields([{ id: 'fld_swift', label: 'SWIFT code', type: 'swift', required: true }], payout)).toThrow(/SWIFT code/);
     expect(fillFields([{ id: 'fld_swift', label: 'SWIFT code', type: 'swift', required: false }], payout)).toEqual({});
