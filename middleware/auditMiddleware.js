@@ -13,7 +13,7 @@ const auditTrailService = new AuditTrailService();
  * Create audit middleware for specific event types
  * @param {string} eventType - Type of event to log
  * @param {Function} dataExtractor - Function to extract audit data from request
- * @returns {Function} Express middleware function
+ * @returns {Function} Express middleware function 
  */
 function createAuditMiddleware(eventType, dataExtractor = null) {
   return async (req, res, next) => {
